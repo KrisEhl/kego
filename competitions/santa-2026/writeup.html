@@ -106,7 +106,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </div>
 </div>
 </div>
-<p class="ref">Toy puzzle with 4 registers, starting value 3 and targets 7, 20 and 140. Real puzzles have 48 registers, targets with up to hundreds of digits and value limits just above the largest target.</p>
+<p class="ref">Toy puzzle with 4 registers, starting value 3 and targets 7, 20 and 140. Real puzzles have 48 registers, up to 32 targets of up to 18 digits each, and a value limit just above the largest target.</p>
 </section>
 </div>
 </header>
@@ -121,7 +121,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <div>
 <h3>What makes it hard</h3>
 <ul>
-<li>Targets are large (often 30 to 300 digits), and a puzzle can have hundreds of them.</li>
+<li>Targets are large: up to 18 digits, 12 at the median, and most puzzles have about 30 of them.</li>
 <li>Getting one number fast is the classic addition-chain problem. Here many targets share intermediate values, so a good program is a web of reuse.</li>
 <li>Each target costs at least one instruction, which gives a hard lower bound of 26,898 for the whole set. The best public scores sit near 122,500.</li>
 <li>Values that are reused much later must stay live in a register. A short program can still be unusable if it needs more than 48.</li>
