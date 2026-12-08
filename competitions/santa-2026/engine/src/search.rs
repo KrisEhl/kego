@@ -52,8 +52,14 @@ pub struct Settings {
     pub register_penalty: f64,
     pub options_kept: usize,
     pub schedule_restarts: usize,
+    /// Order-annealing moves while evaluating a candidate that does not fit the registers.
+    pub order_anneal_iterations: usize,
     pub temperature_start: f64,
     pub temperature_end: f64,
+    /// Pair-table entries sampled when looking for a three-step derivation.
+    pub three_step_budget: usize,
+    /// Pair-table entries sampled as near-miss product factors (all closure values are always tried).
+    pub factor_budget: usize,
 }
 
 impl Default for Settings {
@@ -62,11 +68,14 @@ impl Default for Settings {
             max_removed: 4,
             estimate_base: 2.0,
             estimate_per_bit: 0.12,
-            register_penalty: 2.0,
+            register_penalty: 4.0,
             options_kept: 6,
             schedule_restarts: 3,
+            order_anneal_iterations: 1_000,
             temperature_start: 0.6,
             temperature_end: 0.05,
+            three_step_budget: 5_000,
+            factor_budget: 2_000,
         }
     }
 }
@@ -131,12 +140,15 @@ fn generate(problem: &Problem, values: &[Value]) -> Closure {
 /// Everything one instruction away from the closure (and not in it).
 struct PairTable {
     results: FxHashMap<Value, Definition>,
+    /// Every value ever inserted, for uniform sampling (may include values that became available).
+    keys: Vec<Value>,
 }
 
 impl PairTable {
     fn build(closure: &Closure, value_limit: Value) -> PairTable {
         let mut table = PairTable {
             results: FxHashMap::default(),
+            keys: Vec::new(),
         };
         table
             .results
@@ -168,9 +180,11 @@ impl PairTable {
             (Operator::Divide, larger, smaller),
         ] {
             if let Some(result) = apply(operator, left, right, value_limit) {
-                self.results
-                    .entry(result)
-                    .or_insert(Definition::new(operator, left, right));
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.results.entry(result)
+                {
+                    entry.insert(Definition::new(operator, left, right));
+                    self.keys.push(result);
+                }
             }
         }
     }
@@ -266,10 +280,25 @@ impl Repairer<'_> {
     fn three_step(&mut self, target: Value) -> bool {
         let mut options: Vec<(Value, Definition, Value, Definition, Definition)> = Vec::new();
         let mut candidates = std::mem::take(&mut self.candidates);
-        for (&first, &first_definition) in &self.pairs.results {
+        let key_count = self.pairs.keys.len();
+        let scan_all = key_count <= self.settings.three_step_budget;
+        let scans = if scan_all {
+            key_count
+        } else {
+            self.settings.three_step_budget
+        };
+        for scan in 0..scans {
+            let first = self.pairs.keys[if scan_all {
+                scan
+            } else {
+                self.random.below(key_count)
+            }];
             if self.closure.available.contains(&first) {
                 continue;
             }
+            let Some(&first_definition) = self.pairs.results.get(&first) else {
+                continue;
+            };
             partner_candidates(target, first, self.problem.value_limit, &mut candidates);
             for &(second, target_definition) in &candidates {
                 if second == first || self.closure.available.contains(&second) {
@@ -332,14 +361,16 @@ impl Repairer<'_> {
                 }
             }
         }
-        let factors: Vec<Value> = self
-            .closure
-            .list
-            .iter()
-            .chain(self.pairs.results.keys())
-            .copied()
-            .filter(|&factor| factor >= 2 && factor.saturating_mul(factor) <= target)
-            .collect();
+        let key_count = self.pairs.keys.len();
+        let mut factors: Vec<Value> = self.closure.list.clone();
+        if key_count <= self.settings.factor_budget {
+            factors.extend_from_slice(&self.pairs.keys);
+        } else {
+            for _ in 0..self.settings.factor_budget {
+                factors.push(self.pairs.keys[self.random.below(key_count)]);
+            }
+        }
+        factors.retain(|&factor| factor >= 2 && factor.saturating_mul(factor) <= target);
         for factor in factors {
             let factor_cost = self.estimate(factor);
             let (quotient, remainder) = (target / factor, target % factor);
@@ -493,7 +524,12 @@ fn evaluate(
     random: &mut Random,
 ) -> Evaluated {
     let graph = Graph::new(&nodes, &problem.starting_values);
-    let (_, peak) = graph.best_order(random, settings.schedule_restarts, problem.registers);
+    let (_, peak) = graph.best_order(
+        random,
+        settings.schedule_restarts,
+        settings.order_anneal_iterations,
+        problem.registers,
+    );
     let excess = peak.saturating_sub(problem.registers) as f64;
     let objective = nodes.len() as f64 + settings.register_penalty * excess;
     Evaluated {
@@ -509,7 +545,7 @@ fn emit(
     random: &mut Random,
 ) -> Option<Vec<Instruction>> {
     let graph = Graph::new(nodes, &problem.starting_values);
-    let (order, peak) = graph.best_order(random, 200, problem.registers);
+    let (order, peak) = graph.best_order(random, 200, 50_000, problem.registers);
     if peak > problem.registers {
         return None;
     }
@@ -539,9 +575,19 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
     }
     let mut current: Option<Evaluated> = None;
+    let debug = std::env::var_os("ELF_DEBUG").is_some();
     for values in seeds {
         let nodes = recreate(&problem, settings, &values, &mut random);
         let evaluated = evaluate(&problem, settings, nodes, &mut random);
+        if debug {
+            eprintln!(
+                "{} seed of {} values -> {} nodes, peak {}",
+                task.id,
+                values.len(),
+                evaluated.nodes.len(),
+                evaluated.peak
+            );
+        }
         if current
             .as_ref()
             .is_none_or(|existing| evaluated.objective < existing.objective)
@@ -592,6 +638,16 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
                 }
             }
         }
+    }
+    if debug {
+        eprintln!(
+            "{} end: current {} nodes, peak {}, best {}, iterations {}",
+            task.id,
+            current.nodes.len(),
+            current.peak,
+            best_length,
+            iterations
+        );
     }
     Outcome {
         program: best_program,

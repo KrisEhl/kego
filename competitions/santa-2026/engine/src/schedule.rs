@@ -160,11 +160,100 @@ impl<'a> Graph<'a> {
         live
     }
 
-    /// Best of a few orders: (order, peak).
+    /// Peak live registers and the sum of live registers over all steps (a smoother tie-breaker).
+    fn pressure(&self, order: &[usize]) -> (usize, usize) {
+        let mut remaining_node_reads: Vec<usize> = self.node_readers.iter().map(Vec::len).collect();
+        let mut remaining_start_reads = self.start_readers.clone();
+        let mut live = self.live_starting_registers();
+        let mut peak = live;
+        let mut total = 0;
+        for &node in order {
+            for operand in &self.operands[node] {
+                let reads = match *operand {
+                    Operand::Node(other) => &mut remaining_node_reads[other],
+                    Operand::Start(value) => remaining_start_reads.get_mut(&value).unwrap(),
+                };
+                *reads -= 1;
+                if *reads == 0 {
+                    live -= 1;
+                }
+            }
+            peak = peak.max(live + 1);
+            total += live + 1;
+            if remaining_node_reads[node] > 0 {
+                live += 1;
+            }
+        }
+        (peak, total)
+    }
+
+    /// Local search over the order: move one instruction within the window its operands and readers
+    /// allow, keeping moves that do not raise (peak, total pressure).
+    pub fn anneal_order(
+        &self,
+        mut order: Vec<usize>,
+        iterations: usize,
+        registers: usize,
+        random: &mut Random,
+    ) -> (Vec<usize>, usize) {
+        let count = order.len();
+        if count < 2 {
+            let peak = self.peak(&order);
+            return (order, peak);
+        }
+        let mut position = vec![0usize; count];
+        for (index, &node) in order.iter().enumerate() {
+            position[node] = index;
+        }
+        let (mut peak, mut total) = self.pressure(&order);
+        for _ in 0..iterations {
+            if peak <= registers {
+                break;
+            }
+            let from = random.below(count);
+            let node = order[from];
+            let mut lowest = 0;
+            for operand in &self.operands[node] {
+                if let Operand::Node(other) = *operand {
+                    lowest = lowest.max(position[other] + 1);
+                }
+            }
+            let mut highest = count;
+            for &reader in &self.node_readers[node] {
+                highest = highest.min(position[reader]);
+            }
+            if highest <= lowest + 1 {
+                continue;
+            }
+            let to = lowest + random.below(highest - lowest);
+            if to == from {
+                continue;
+            }
+            let moved = order.remove(from);
+            let destination = if to > from { to - 1 } else { to };
+            order.insert(destination, moved);
+            let (new_peak, new_total) = self.pressure(&order);
+            if (new_peak, new_total) <= (peak, total) {
+                peak = new_peak;
+                total = new_total;
+                let (low, high) = (from.min(destination), from.max(destination));
+                for index in low..=high {
+                    position[order[index]] = index;
+                }
+            } else {
+                let moved = order.remove(destination);
+                order.insert(from, moved);
+            }
+        }
+        (order, peak)
+    }
+
+    /// Best of a few orders, polished by order annealing if it does not fit yet: (order, peak).
     pub fn best_order(
         &self,
         random: &mut Random,
         restarts: usize,
+        anneal_iterations: usize,
         registers: usize,
     ) -> (Vec<usize>, usize) {
         let mut best_order = self.greedy_order(random, 0.0);
@@ -185,6 +274,9 @@ impl<'a> Graph<'a> {
                 best_order = order;
                 best_peak = peak;
             }
+        }
+        if best_peak > registers && anneal_iterations > 0 {
+            return self.anneal_order(best_order, anneal_iterations, registers, random);
         }
         (best_order, best_peak)
     }

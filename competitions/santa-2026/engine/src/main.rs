@@ -27,6 +27,7 @@ struct Arguments {
     seconds: f64,
     seed: u64,
     threads: usize,
+    settings: Settings,
 }
 
 fn parse_arguments() -> Arguments {
@@ -36,6 +37,7 @@ fn parse_arguments() -> Arguments {
         seconds: 1.0,
         seed: 1,
         threads: 0,
+        settings: Settings::default(),
     };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
@@ -47,6 +49,21 @@ fn parse_arguments() -> Arguments {
             "--seconds" => arguments.seconds = value.parse().expect("--seconds"),
             "--seed" => arguments.seed = value.parse().expect("--seed"),
             "--threads" => arguments.threads = value.parse().expect("--threads"),
+            "--register-penalty" => {
+                arguments.settings.register_penalty = value.parse().expect("--register-penalty")
+            }
+            "--three-step-budget" => {
+                arguments.settings.three_step_budget = value.parse().expect("--three-step-budget")
+            }
+            "--factor-budget" => {
+                arguments.settings.factor_budget = value.parse().expect("--factor-budget")
+            }
+            "--order-anneal" => {
+                arguments.settings.order_anneal_iterations = value.parse().expect("--order-anneal")
+            }
+            "--max-removed" => {
+                arguments.settings.max_removed = value.parse().expect("--max-removed")
+            }
             other => panic!("unknown argument {other}"),
         }
         index += 2;
@@ -74,7 +91,7 @@ fn main() {
     let writer = Mutex::new(BufWriter::new(
         File::create(&arguments.output).expect("create output"),
     ));
-    let settings = Settings::default();
+    let settings = arguments.settings;
     let done = AtomicUsize::new(0);
     let saved = AtomicUsize::new(0);
     let total = tasks.len();
