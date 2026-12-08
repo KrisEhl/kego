@@ -1,0 +1,113 @@
+//! elf-engine: improve Santa 2026 programs by local search.
+//!
+//! Reads JSON lines (`id, starting_values, targets, value_limit, registers, program`) and writes a
+//! JSON line `{id, program, start_length}` for every puzzle whose program got shorter.
+//!
+//!     elf-engine --input tasks.jsonl --output improved.jsonl --seconds 2 --seed 1
+
+mod arithmetic;
+mod puzzle;
+mod random;
+mod schedule;
+mod search;
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rayon::prelude::*;
+
+use puzzle::{Solution, Task};
+use search::{Settings, improve};
+
+struct Arguments {
+    input: String,
+    output: String,
+    seconds: f64,
+    seed: u64,
+    threads: usize,
+}
+
+fn parse_arguments() -> Arguments {
+    let mut arguments = Arguments {
+        input: String::new(),
+        output: String::new(),
+        seconds: 1.0,
+        seed: 1,
+        threads: 0,
+    };
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut index = 0;
+    while index < raw.len() {
+        let value = raw.get(index + 1).cloned().unwrap_or_default();
+        match raw[index].as_str() {
+            "--input" => arguments.input = value,
+            "--output" => arguments.output = value,
+            "--seconds" => arguments.seconds = value.parse().expect("--seconds"),
+            "--seed" => arguments.seed = value.parse().expect("--seed"),
+            "--threads" => arguments.threads = value.parse().expect("--threads"),
+            other => panic!("unknown argument {other}"),
+        }
+        index += 2;
+    }
+    assert!(
+        !arguments.input.is_empty() && !arguments.output.is_empty(),
+        "--input and --output are required"
+    );
+    arguments
+}
+
+fn main() {
+    let arguments = parse_arguments();
+    if arguments.threads > 0 {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(arguments.threads)
+            .build_global()
+            .expect("thread pool");
+    }
+    let reader = BufReader::new(File::open(&arguments.input).expect("open input"));
+    let tasks: Vec<Task> = reader
+        .lines()
+        .map(|line| serde_json::from_str(&line.expect("read line")).expect("parse task"))
+        .collect();
+    let writer = Mutex::new(BufWriter::new(
+        File::create(&arguments.output).expect("create output"),
+    ));
+    let settings = Settings::default();
+    let done = AtomicUsize::new(0);
+    let saved = AtomicUsize::new(0);
+    let total = tasks.len();
+
+    tasks.par_iter().for_each(|task| {
+        let outcome = improve(task, &settings, arguments.seconds, arguments.seed);
+        let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(program) = outcome.program {
+            let gain = outcome
+                .start_length
+                .map_or(0, |length| length - program.len());
+            let total_saved = saved.fetch_add(gain, Ordering::Relaxed) + gain;
+            let solution = Solution {
+                id: task.id.clone(),
+                start_length: outcome.start_length,
+                program,
+            };
+            let line = serde_json::to_string(&solution).expect("serialize");
+            let mut writer = writer.lock().expect("writer lock");
+            writeln!(writer, "{line}").expect("write");
+            writer.flush().expect("flush");
+            eprintln!(
+                "[{finished}/{total}] {} {:?} -> {} ({} iterations, saved so far {total_saved})",
+                task.id,
+                outcome.start_length,
+                solution.program.len(),
+                outcome.iterations
+            );
+        } else if finished % 50 == 0 {
+            eprintln!(
+                "[{finished}/{total}] saved so far {}",
+                saved.load(Ordering::Relaxed)
+            );
+        }
+    });
+}

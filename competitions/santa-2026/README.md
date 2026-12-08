@@ -130,9 +130,19 @@ Run from `competitions/santa-2026/`:
 
 | Command | What it does |
 |---|---|
-| `make solve` | Runs every solver, keeps the shortest valid program per puzzle in `outputs/best_scored.json`, writes `outputs/submission_scored.csv` |
-| `make test` | Validator and solver tests |
+| `make solve` | Runs the constructive solvers, keeps the shortest valid program per puzzle in `outputs/best_scored.json`, writes `outputs/submission_scored.csv` |
+| `make improve` | Runs the Rust engine on the stored programs (`SECONDS_PER_PUZZLE=3 SEED=1`), keeps validated gains, rewrites the submission |
+| `make test` | Validator, solver and engine tests |
 | `make submit` | Submits `outputs/submission_scored.csv`; message is the commit plus the local score (override with `MESSAGE=...`) |
 | `make submissions` | Lists recent submissions and their scores |
 
 The local score from `calculator.py` matched Kaggle exactly on the first submission (210,309).
+
+## Approach
+
+- `calculator.py` replays programs exactly like the scorer; every stored program passes it.
+- `bos_coster.py`, `pool_greedy.py`: constructive solvers (shared addition sequence; shared value pool with
+  near-miss products `A × B ± r`).
+- `engine/` (Rust): ruin-and-recreate search over the *set of values* a program computes. A move removes a few
+  values, re-derives missing targets through one-, two- and three-step lookups or near-miss products, and is
+  accepted by simulated annealing on length plus a penalty for exceeding 48 live registers.
