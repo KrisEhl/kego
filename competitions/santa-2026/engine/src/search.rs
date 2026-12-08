@@ -12,6 +12,7 @@ use std::time::Instant;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::arithmetic::{Definition, Value, find_definition, partner_candidates};
+use crate::beam::{self, BeamSettings};
 use crate::closure::ClosurePool;
 use crate::pool::{Pool, RepairSettings, Repairer};
 use crate::puzzle::{Instruction, Task, replay};
@@ -50,7 +51,7 @@ impl Problem {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Settings {
     pub max_removed: usize,
     pub register_penalty: f64,
@@ -69,6 +70,8 @@ pub struct Settings {
     pub swap_candidates: usize,
     /// Share of ruin moves that remove a value with its exclusive support instead of random values.
     pub targeted_ruin_probability: f64,
+    /// Backward beam constructions tried as seeds.
+    pub beams: Vec<BeamSettings>,
 }
 
 impl Default for Settings {
@@ -92,6 +95,27 @@ impl Default for Settings {
             drop_probability: 0.1,
             swap_candidates: 24,
             targeted_ruin_probability: 0.8,
+            // A small portfolio: seeds differ a lot per puzzle, and the best one wins.
+            beams: vec![
+                BeamSettings {
+                    width: 100,
+                    alpha: 0.18,
+                    leaves_with_targets: 72,
+                    leaves_with_recent: 96,
+                },
+                BeamSettings {
+                    width: 100,
+                    alpha: 0.18,
+                    leaves_with_targets: 52,
+                    leaves_with_recent: 56,
+                },
+                BeamSettings {
+                    width: 100,
+                    alpha: 0.25,
+                    leaves_with_targets: 64,
+                    leaves_with_recent: 80,
+                },
+            ],
         }
     }
 }
@@ -614,6 +638,18 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     for window in [1, 2, 4] {
         let nodes = construct_windowed(&problem, settings, window, &mut random);
         seeds.push((format!("window {window}"), nodes));
+    }
+    for beam in &settings.beams {
+        let nodes = beam::construct(
+            &problem.starting_values,
+            &problem.targets,
+            problem.value_limit,
+            beam,
+        );
+        seeds.push((
+            format!("beam width {} alpha {}", beam.width, beam.alpha),
+            prune_dead(&problem, &nodes),
+        ));
     }
     let mut best_seed: Option<(Vec<(Value, Definition)>, usize, f64)> = None;
     for (label, nodes) in seeds {

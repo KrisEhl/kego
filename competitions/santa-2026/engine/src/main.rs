@@ -6,6 +6,7 @@
 //!     elf-engine --input tasks.jsonl --output improved.jsonl --seconds 2 --seed 1
 
 mod arithmetic;
+mod beam;
 mod closure;
 mod pool;
 mod puzzle;
@@ -75,6 +76,15 @@ fn parse_arguments() -> Arguments {
             "--drop-probability" => {
                 arguments.settings.drop_probability = value.parse().expect("--drop-probability")
             }
+            "--beam" => {
+                // Comma-separated width:alpha[:leaves_with_targets:leaves_with_recent];
+                // "none" disables beam seeds.
+                arguments.settings.beams = if value == "none" {
+                    Vec::new()
+                } else {
+                    value.split(',').map(parse_beam).collect()
+                };
+            }
             "--swap-candidates" => {
                 arguments.settings.swap_candidates = value.parse().expect("--swap-candidates")
             }
@@ -119,9 +129,9 @@ fn main() {
 
     tasks.par_iter().for_each(|task| {
         // A bug on one puzzle must not lose the others' results: skip it and report.
-        let Ok(outcome) = catch_unwind(|| {
-            improve(task, &settings, arguments.seconds, arguments.seed)
-        }) else {
+        let Ok(outcome) =
+            catch_unwind(|| improve(task, &settings, arguments.seconds, arguments.seed))
+        else {
             eprintln!("{}: engine panicked, puzzle skipped", task.id);
             done.fetch_add(1, Ordering::Relaxed);
             return;
@@ -155,4 +165,20 @@ fn main() {
             );
         }
     });
+}
+
+fn parse_beam(text: &str) -> beam::BeamSettings {
+    let fields: Vec<&str> = text.split(':').collect();
+    let mut settings = beam::BeamSettings::default();
+    settings.width = fields[0].parse().expect("--beam width");
+    if let Some(alpha) = fields.get(1) {
+        settings.alpha = alpha.parse().expect("--beam alpha");
+    }
+    if let Some(leaves) = fields.get(2) {
+        settings.leaves_with_targets = leaves.parse().expect("--beam leaves with targets");
+    }
+    if let Some(leaves) = fields.get(3) {
+        settings.leaves_with_recent = leaves.parse().expect("--beam leaves with recent");
+    }
+    settings
 }
