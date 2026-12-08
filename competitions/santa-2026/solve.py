@@ -19,6 +19,7 @@ from pathlib import Path
 
 from bos_coster import solve as solve_bos_coster
 from calculator import MAX_CELL_BYTES, InvalidProgramError, score_program
+from pool_greedy import solve as solve_pool_greedy
 from puzzles import (
     PATH_PRACTICE_PUZZLES,
     PATH_PUZZLES,
@@ -37,6 +38,7 @@ PATH_OUTPUTS = Path(__file__).parent / "outputs"
 PUZZLE_SETS = {"scored": PATH_PUZZLES, "practice": PATH_PRACTICE_PUZZLES}
 SOLVERS: dict[str, Callable[[Puzzle], Program]] = {
     "bos_coster": solve_bos_coster,
+    "pool_greedy": solve_pool_greedy,
 }
 
 
