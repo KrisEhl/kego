@@ -169,6 +169,7 @@ members = [
     "competitions/birdclef-2026",
     "competitions/rogii-wellbore-geology-prediction",
     "competitions/pokemon-tcg-ai-battle",
+    "competitions/santa-2026",
 ]
 
 # Torch index resolution applies workspace-wide so every member resolves

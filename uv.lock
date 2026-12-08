@@ -22,6 +22,7 @@ members = [
     "playground-series-s5e9",
     "pokemon-tcg-ai-battle",
     "rogii-wellbore-geology-prediction",
+    "santa-2026",
 ]
 
 [[package]]
@@ -4753,6 +4754,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/05/e5/cb4b713c8a93469e3c5be7c3f8d77d307e65fe89673e731f5c2bfd0a9237/safetensors-0.7.0-cp38-abi3-win32.whl", hash = "sha256:c74af94bf3ac15ac4d0f2a7c7b4663a15f8c2ab15ed0fc7531ca61d0835eccba", size = 326423, upload-time = "2025-11-19T15:18:45.74Z" },
     { url = "https://files.pythonhosted.org/packages/5d/e6/ec8471c8072382cb91233ba7267fd931219753bb43814cbc71757bfd4dab/safetensors-0.7.0-cp38-abi3-win_amd64.whl", hash = "sha256:d1239932053f56f3456f32eb9625590cc7582e905021f94636202a864d470755", size = 341380, upload-time = "2025-11-19T15:18:44.427Z" },
 ]
+
+[[package]]
+name = "santa-2026"
+version = "0.1.0"
+source = { virtual = "competitions/santa-2026" }
+dependencies = [
+    { name = "kego" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "kego", editable = "." }]
 
 [[package]]
 name = "scikit-learn"
