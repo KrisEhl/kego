@@ -123,3 +123,16 @@ Step	Calculation	Destination	Covered targets
 2	3 - 1 = 2	Register 2	1, 2
 3	3 + 2 = 5	Register 3	1, 2, 5
 4	3 + 5 = 8	Register 4	1, 2, 5, 8
+
+## Workflow
+
+Run from `competitions/santa-2026/`:
+
+| Command | What it does |
+|---|---|
+| `make solve` | Runs every solver, keeps the shortest valid program per puzzle in `outputs/best_scored.json`, writes `outputs/submission_scored.csv` |
+| `make test` | Validator and solver tests |
+| `make submit` | Submits `outputs/submission_scored.csv`; message is the commit plus the local score (override with `MESSAGE=...`) |
+| `make submissions` | Lists recent submissions and their scores |
+
+The local score from `calculator.py` matched Kaggle exactly on the first submission (210,309).
