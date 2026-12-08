@@ -85,6 +85,19 @@ fn parse_arguments() -> Arguments {
                     value.split(',').map(parse_beam).collect()
                 };
             }
+            "--repair-beam" => {
+                // width:alpha:probability of a pool beam before the greedy split (width 0: off).
+                let fields: Vec<&str> = value.split(':').collect();
+                let repair = &mut arguments.settings.repair;
+                repair.beam_width = fields[0].parse().expect("--repair-beam width");
+                if let Some(alpha) = fields.get(1) {
+                    repair.beam_alpha = alpha.parse().expect("--repair-beam alpha");
+                }
+                if let Some(probability) = fields.get(2) {
+                    repair.beam_probability =
+                        probability.parse().expect("--repair-beam probability");
+                }
+            }
             "--swap-candidates" => {
                 arguments.settings.swap_candidates = value.parse().expect("--swap-candidates")
             }

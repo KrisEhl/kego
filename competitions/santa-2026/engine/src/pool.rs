@@ -22,6 +22,7 @@ pub struct RepairStats {
     pub three_step_hits: u64,
     pub three_step_seconds: f64,
     pub decompose_calls: u64,
+    pub beam_hits: u64,
     pub decompose_scan_seconds: f64,
 }
 
@@ -61,6 +62,31 @@ pub struct RepairSettings {
     pub three_step_budget: usize,
     /// One-step values sampled as near-miss product factors (all members are always tried).
     pub factor_budget: usize,
+    /// Backward beam reduction over the pool (before the greedy split): width 0 disables it.
+    pub beam_width: usize,
+    pub beam_alpha: f64,
+    /// Share of greedy-split calls that try the beam reduction first.
+    pub beam_probability: f64,
+}
+
+/// How a reduced value rebuilds its parent: `base = child * factor` (or `child`), then
+/// `base + atom`, `base - atom` or `atom - base`.
+#[derive(Clone, Copy)]
+enum Combine {
+    Add,
+    Subtract,
+    Reverse,
+}
+
+#[derive(Clone, Copy)]
+struct Reduction {
+    value: Value,
+    cost: u32,
+    parent: usize,
+    factor: Option<Value>,
+    atom: Option<Value>,
+    combine: Combine,
+    rank: f64,
 }
 
 pub struct Repairer<'a, P: Pool> {
@@ -141,6 +167,13 @@ impl<'a, P: Pool> Repairer<'a, P> {
         if found {
             return;
         }
+        if self.settings.beam_width > 0
+            && self.random.unit() < self.settings.beam_probability
+            && self.beam_reduce(target)
+        {
+            record(|stats| stats.beam_hits += 1);
+            return;
+        }
         record(|stats| stats.decompose_calls += 1);
         self.decompose(target);
     }
@@ -211,6 +244,225 @@ impl<'a, P: Pool> Repairer<'a, P> {
         self.push_one_step(first);
         self.push_one_step(second);
         self.push(target, target_definition);
+        true
+    }
+
+    /// Instructions to use `value` as an operand (the operation plus building it), if it is cheap.
+    fn operand_cost(&self, value: Value) -> Option<u32> {
+        if self.pool.contains(value) {
+            Some(1)
+        } else if self.pool.is_one_step(value) {
+            Some(2)
+        } else {
+            None
+        }
+    }
+
+    /// Instructions to have `value` itself (0 if present, 1 if one step away).
+    fn terminal_cost(&self, value: Value) -> Option<u32> {
+        if self.pool.contains(value) {
+            Some(0)
+        } else if self.pool.is_one_step(value) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// Backward beam over the pool: reduce `target` by `v = c * a ± r`, `v = c ± a` or `a - c`
+    /// (a a member, r present or one step away) until the remainder is cheap; materialize the best.
+    fn beam_reduce(&mut self, target: Value) -> bool {
+        let limit = self.pool.value_limit();
+        let width = self.settings.beam_width;
+        let alpha = self.settings.beam_alpha;
+        let members: Vec<Value> = self.pool.members().to_vec();
+        let mut history: Vec<Reduction> = vec![Reduction {
+            value: target,
+            cost: 0,
+            parent: usize::MAX,
+            factor: None,
+            atom: None,
+            combine: Combine::Add,
+            rank: 0.0,
+        }];
+        let mut best = (u32::MAX, usize::MAX);
+        let mut front = vec![0usize];
+        let mut next: Vec<Reduction> = Vec::with_capacity(width + 1);
+        for _ in 0..12 {
+            if front.is_empty() {
+                break;
+            }
+            next.clear();
+            for &state in &front {
+                let value = history[state].value;
+                let base_cost = history[state].cost;
+                if base_cost + 2 >= best.0 {
+                    continue;
+                }
+                let offer = |child: Value,
+                                 factor: Option<Value>,
+                                 atom: Option<Value>,
+                                 combine: Combine,
+                                 this: &Self,
+                                 history: &mut Vec<Reduction>,
+                                 next: &mut Vec<Reduction>,
+                                 best: &mut (u32, usize)| {
+                    if child == 0 || child > limit || child >= value {
+                        return;
+                    }
+                    let mut cost = base_cost;
+                    for operand in [factor, atom].into_iter().flatten() {
+                        match this.operand_cost(operand) {
+                            Some(operand_cost) => cost += operand_cost,
+                            None => return,
+                        }
+                    }
+                    let reduction = Reduction {
+                        value: child,
+                        cost,
+                        parent: state,
+                        factor,
+                        atom,
+                        combine,
+                        rank: 0.0,
+                    };
+                    if let Some(terminal) = this.terminal_cost(child) {
+                        if cost + terminal < best.0 {
+                            *best = (cost + terminal, history.len());
+                            history.push(reduction);
+                        }
+                        return;
+                    }
+                    if cost + 2 >= best.0 {
+                        return;
+                    }
+                    let rank = cost as f64 + alpha * (child as f64).log2();
+                    if next.len() == width && rank >= next[width - 1].rank {
+                        return;
+                    }
+                    if let Some(position) = next.iter().position(|other| other.value == child) {
+                        if next[position].cost <= cost {
+                            return;
+                        }
+                        next.remove(position);
+                    }
+                    let position = next.partition_point(|other| other.rank <= rank);
+                    next.insert(position, Reduction { rank, ..reduction });
+                    next.truncate(width);
+                };
+                for &a in &members {
+                    if a == 1 {
+                        continue;
+                    }
+                    let combine = if value > a {
+                        Combine::Add
+                    } else {
+                        Combine::Reverse
+                    };
+                    offer(
+                        value.abs_diff(a),
+                        None,
+                        Some(a),
+                        combine,
+                        self,
+                        &mut history,
+                        &mut next,
+                        &mut best,
+                    );
+                    if a <= limit - value {
+                        let sum = a + value;
+                        if self.terminal_cost(sum).is_some() {
+                            offer(
+                                sum,
+                                None,
+                                Some(a),
+                                Combine::Subtract,
+                                self,
+                                &mut history,
+                                &mut next,
+                                &mut best,
+                            );
+                        }
+                    }
+                    if a >= value {
+                        continue;
+                    }
+                    let (quotient, remainder) = (value / a, value % a);
+                    if remainder == 0 {
+                        offer(
+                            quotient,
+                            Some(a),
+                            None,
+                            Combine::Add,
+                            self,
+                            &mut history,
+                            &mut next,
+                            &mut best,
+                        );
+                        continue;
+                    }
+                    if self.terminal_cost(remainder).is_some() {
+                        offer(
+                            quotient,
+                            Some(a),
+                            Some(remainder),
+                            Combine::Add,
+                            self,
+                            &mut history,
+                            &mut next,
+                            &mut best,
+                        );
+                    }
+                    if a - remainder <= limit - value && self.terminal_cost(a - remainder).is_some()
+                    {
+                        offer(
+                            quotient + 1,
+                            Some(a),
+                            Some(a - remainder),
+                            Combine::Subtract,
+                            self,
+                            &mut history,
+                            &mut next,
+                            &mut best,
+                        );
+                    }
+                }
+            }
+            front.clear();
+            for reduction in next.drain(..) {
+                front.push(history.len());
+                history.push(reduction);
+            }
+        }
+        if best.1 == usize::MAX {
+            return false;
+        }
+        // Materialize from the cheap remainder back up to the target.
+        let mut state = best.1;
+        let mut value = history[state].value;
+        self.push_one_step(value);
+        while history[state].parent != usize::MAX {
+            let reduction = history[state];
+            if let Some(factor) = reduction.factor {
+                self.push_one_step(factor);
+                let product = value * factor;
+                self.push(product, Definition::new(Operator::Multiply, value, factor));
+                value = product;
+            }
+            if let Some(atom) = reduction.atom {
+                self.push_one_step(atom);
+                let parent = history[reduction.parent].value;
+                let definition = match reduction.combine {
+                    Combine::Add => Definition::new(Operator::Add, value, atom),
+                    Combine::Subtract => Definition::new(Operator::Subtract, value, atom),
+                    Combine::Reverse => Definition::new(Operator::Subtract, atom, value),
+                };
+                self.push(parent, definition);
+                value = parent;
+            }
+            state = reduction.parent;
+        }
+        debug_assert_eq!(value, target);
         true
     }
 

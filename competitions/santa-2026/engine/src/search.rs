@@ -90,6 +90,9 @@ impl Default for Settings {
                 options_kept: 6,
                 three_step_budget: 1_500,
                 factor_budget: 600,
+                beam_width: 100,
+                beam_alpha: 0.18,
+                beam_probability: 1.0,
             },
             swap_probability: 0.4,
             drop_probability: 0.1,
@@ -734,7 +737,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     if debug {
         let stats = crate::pool::take_stats();
         eprintln!(
-            "{} repair: {} builds, one-step {} | two-step {}/{} in {:.2}s | three-step {}/{} in {:.2}s | decompose {} scans {:.2}s",
+            "{} repair: {} builds, one-step {} | two-step {}/{} in {:.2}s | three-step {}/{} in {:.2}s | decompose {} scans {:.2}s | beam {}",
             task.id,
             stats.builds,
             stats.one_step_hits,
@@ -746,6 +749,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             stats.three_step_seconds,
             stats.decompose_calls,
             stats.decompose_scan_seconds,
+            stats.beam_hits,
         );
         eprintln!(
             "{} end: current {} nodes, peak {current_peak}, best {best_length}, iterations {iterations} ({scheduled} scheduled)",
