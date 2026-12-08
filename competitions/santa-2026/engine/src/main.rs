@@ -16,6 +16,7 @@ mod value_set;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::panic::catch_unwind;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -117,7 +118,14 @@ fn main() {
     let total = tasks.len();
 
     tasks.par_iter().for_each(|task| {
-        let outcome = improve(task, &settings, arguments.seconds, arguments.seed);
+        // A bug on one puzzle must not lose the others' results: skip it and report.
+        let Ok(outcome) = catch_unwind(|| {
+            improve(task, &settings, arguments.seconds, arguments.seed)
+        }) else {
+            eprintln!("{}: engine panicked, puzzle skipped", task.id);
+            done.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
         let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(program) = outcome.program {
             let gain = outcome

@@ -560,7 +560,10 @@ fn evaluate(
     )
 }
 
+/// Schedule and register-allocate `nodes`; the program is replayed so an invalid one (from a
+/// search bug) is never reported.
 fn emit(
+    task: &Task,
     problem: &Problem,
     nodes: &[(Value, Definition)],
     random: &mut Random,
@@ -570,7 +573,14 @@ fn emit(
     if peak > problem.registers {
         return None;
     }
-    graph.emit(&order, problem.registers)
+    let program = graph.emit(&order, problem.registers)?;
+    match replay(task, &program) {
+        Ok(_) => Some(program),
+        Err(error) => {
+            eprintln!("{}: discarded invalid program ({error})", task.id);
+            None
+        }
+    }
 }
 
 pub struct Outcome {
@@ -628,7 +638,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     let mut best_length = start_length.unwrap_or(usize::MAX);
     let mut best_program: Option<Vec<Instruction>> = None;
     if current_peak <= problem.registers && seed_nodes.len() < best_length {
-        if let Some(program) = emit(&problem, &seed_nodes, &mut random) {
+        if let Some(program) = emit(task, &problem, &seed_nodes, &mut random) {
             best_length = program.len();
             best_program = Some(program);
         }
@@ -676,7 +686,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         current_peak = peak;
         current_objective = objective;
         if peak <= problem.registers && nodes.len() < best_length {
-            if let Some(program) = emit(&problem, &nodes, &mut random) {
+            if let Some(program) = emit(task, &problem, &nodes, &mut random) {
                 best_length = program.len();
                 best_program = Some(program);
             }

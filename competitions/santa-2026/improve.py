@@ -44,21 +44,38 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=2.0, help="search time per puzzle")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
+    parser.add_argument(
+        "--ingest-only", action="store_true", help="skip the engine; ingest this seed's existing results"
+    )
     arguments = parser.parse_args()
 
-    build_engine()
+    if not arguments.ingest_only:
+        build_engine()
     puzzles, best = load_set(arguments.puzzle_set)
-    puzzles_by_id = {puzzle.puzzle_id: puzzle for puzzle in puzzles}
     print(f"current best: {total_score(best)} over {len(best)}/{len(puzzles)} puzzles")
 
     PATH_OUTPUTS.mkdir(parents=True, exist_ok=True)
     path_tasks = PATH_OUTPUTS / f"engine_tasks_{arguments.puzzle_set}.jsonl"
     path_results = PATH_OUTPUTS / f"engine_results_{arguments.puzzle_set}_seed{arguments.seed}.jsonl"
+    if not arguments.ingest_only:
+        run_engine(puzzles, best, path_tasks, path_results, arguments)
+    ingest_results(best, puzzles, path_results, arguments.puzzle_set)
+
+
+def run_engine(
+    puzzles: list[Puzzle], best: dict[str, dict], path_tasks: Path, path_results: Path, arguments: argparse.Namespace
+) -> None:
     write_tasks(puzzles, best, path_tasks)
     command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
     command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
-    subprocess.run(command, check=True)
+    completed = subprocess.run(command)
+    if completed.returncode != 0:
+        # Results are written as each puzzle finishes: keep what is there.
+        print(f"engine exited with code {completed.returncode}; ingesting the results written so far")
 
+
+def ingest_results(best: dict[str, dict], puzzles: list[Puzzle], path_results: Path, puzzle_set: str) -> None:
+    puzzles_by_id = {puzzle.puzzle_id: puzzle for puzzle in puzzles}
     kept, rejected = 0, 0
     with open(path_results) as file:
         for line in file:
@@ -70,7 +87,7 @@ def main() -> None:
                 rejected += 1
                 print(f"rejected engine program for {result['id']}: {error}")
     print(f"engine: kept {kept} improvements, rejected {rejected} invalid programs; new best {total_score(best)}")
-    save(best, puzzles, arguments.puzzle_set)
+    save(best, puzzles, puzzle_set)
 
 
 if __name__ == "__main__":

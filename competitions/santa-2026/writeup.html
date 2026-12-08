@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elf Calculator Write-up</title>
+<meta name="claude:search" content="An illustrated write-up of the Santa 2026 Elf Calculator puzzle: build target numbers from small starting values with as few add, subtract, multiply and divide steps as possible, using at most 48 registers. An animated calculator tape plays a toy program step by step, and an animated value graph shows how a ruin-and-recreate local search shortens programs. Includes score progress and where the solver spends its time.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical explainer for teammates, calm and exact
+   IDEA an adding-machine paper tape printing the elf's program, next to its register display
+   PICTURE the calculator running a toy puzzle live; later a value graph being ruined and rebuilt
+   COLOUR white paper, ink, Christmas red for what matters, pine for what is built; night is the same at dusk
+   TYPE Archivo wide 800 for titles + Inter; JetBrains Mono for tape and registers
+   LAYOUT title across the top, calculator full width below; phone stacks tape over registers */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1412);--ink:light-dark(#16110f,#ecebe6);--muted:light-dark(#5c5853,#a19f98);--rule:light-dark(#e4e1dc,#2a302d);--red:light-dark(#c8102e,#ff5a6e);--pine:light-dark(#0f5a3f,#4fc08d);--panel:light-dark(#f4f6f4,#161d1a);--lcd:light-dark(#dfe9df,#1d2a23)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1,h2{font-family:Archivo,Inter,sans-serif;font-stretch:112%;font-weight:800;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0 0 14px}
+h1{font-size:clamp(32px,5vw,50px)}
+h2{font-size:clamp(24px,3.2vw,34px)}
+h3{font-size:18px;margin:26px 0 6px}
+p{max-width:68ch;margin:0 0 14px}
+.lede{font-size:18px;max-width:72ch}
+.top{border-top:10px solid var(--red)}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:18px;margin-top:18px;font-size:15px}
+nav a{color:var(--ink);text-decoration:none;border-bottom:2px solid var(--rule);white-space:nowrap;padding-bottom:2px}
+nav a:hover{border-color:var(--red)}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+.calc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:20px;margin-top:22px;background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:clamp(14px,2.4vw,26px)}
+.tape{background:var(--bg);border:1px solid var(--rule);border-radius:6px;padding:10px 0;min-height:300px;font-family:"JetBrains Mono",monospace;font-size:14.5px}
+.tape div{display:grid;grid-template-columns:2.2em 6.5em minmax(0,1fr);padding:4px 14px;opacity:.35;transition:opacity .25s,background .25s}
+.tape div.done{opacity:1}
+.tape div.now{opacity:1;background:color-mix(in srgb,var(--red) 12%,transparent)}
+.tape .n{color:var(--muted)}
+.tape .hit{color:var(--red);font-weight:700}
+.regs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.reg{background:var(--lcd);border-radius:8px;padding:10px 12px;min-height:88px;display:flex;flex-direction:column;justify-content:space-between;border:2px solid transparent;transition:border-color .2s}
+.reg small{font-size:13px;color:var(--muted)}
+.reg b{font-family:"JetBrains Mono",monospace;font-size:clamp(22px,3vw,34px);text-align:right;font-weight:700}
+.reg.write{border-color:var(--red)}
+.reg.read{border-color:var(--pine)}
+.reg.empty b{color:var(--muted);opacity:.5}
+.targets{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 8px}
+.chip{font-family:"JetBrains Mono",monospace;font-size:16px;padding:6px 12px;border-radius:999px;border:2px dashed var(--muted);color:var(--muted)}
+.chip.got{border:2px solid var(--red);background:var(--red);color:#fff}
+.note{font-size:15px;color:var(--muted);min-height:3.2em;margin:8px 0 12px}
+.controls{display:flex;flex-wrap:wrap;gap:10px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1.5px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.primary{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start}
+.alt{background:var(--panel);border-block:1px solid var(--rule)}
+.fig{position:relative;min-height:360px;background:var(--bg);border:1px solid var(--rule);border-radius:10px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:600 14px "JetBrains Mono",monospace;paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.steps button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+.count{font-family:Archivo,sans-serif;font-stretch:112%;font-weight:800;font-size:clamp(40px,6vw,64px);line-height:1}
+.count small{font:500 15px Inter,sans-serif;color:var(--muted);margin-left:8px}
+ol.flow{padding-left:1.3em;margin:0}
+ol.flow li{margin-bottom:12px;max-width:68ch}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--muted)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bars{display:grid;gap:10px}
+.bar{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 6.5em;gap:12px;align-items:center;font-size:15px}
+.bar i{display:block;height:22px;background:var(--muted);border-radius:3px;opacity:.55}
+.bar.key i{background:var(--red);opacity:1}
+.bar.pine i{background:var(--pine);opacity:1}
+.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ref{font-size:14px;color:var(--muted);margin-top:10px}
+code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhere}
+@media(max-width:760px){.calc,.cols{grid-template-columns:minmax(0,1fr)}.regs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.bar{grid-template-columns:minmax(0,1fr) 6em}.bar i{grid-column:1/-1;order:3}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band top">
+<div class="wrap">
+<h1>Santa 2026: shorter elf programs by searching over value sets</h1>
+<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It shrinks that set with a ruin-and-recreate local search, then fits the result into the 48 registers.</p>
+<nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">The algorithm</a><a href="#registers">Registers</a><a href="#results">Results</a></nav>
+
+<section id="puzzle">
+<div class="calc">
+<div>
+<div class="tape" id="tape" aria-label="Program tape"></div>
+</div>
+<div>
+<div class="regs" id="regs"></div>
+<div class="targets" id="targets" aria-label="Targets"></div>
+<p class="note" id="note"></p>
+<div class="controls">
+<button class="primary" id="play">Play</button>
+<button id="step">Step</button>
+<button id="reset">Reset</button>
+</div>
+</div>
+</div>
+<p class="ref">Toy puzzle with 4 registers, starting value 3 and targets 7, 20 and 140. Real puzzles have 48 registers, targets with up to hundreds of digits and value limits just above the largest target.</p>
+</section>
+</div>
+</header>
+
+<section class="band">
+<div class="wrap cols">
+<div>
+<h2>The rules leave one real choice: which numbers to compute</h2>
+<p>An instruction <code>["op", i, j, d]</code> reads registers <code>i</code> and <code>j</code>, applies <code>+ − × ÷</code> and writes the result to register <code>d</code>. Every value must stay a positive integer no larger than the puzzle's <code>value_limit</code>, division must be exact, and each target must be produced at least once.</p>
+<p>Every instruction costs one point. The only freedom is which intermediate numbers to compute and in what order. Order matters only for the register limit: at most 48 values can be held at once.</p>
+</div>
+<div>
+<h3>What makes it hard</h3>
+<ul>
+<li>Targets are large (often 30 to 300 digits), and a puzzle can have hundreds of them.</li>
+<li>Getting one number fast is the classic addition-chain problem. Here many targets share intermediate values, so a good program is a web of reuse.</li>
+<li>Each target costs at least one instruction, which gives a hard lower bound of 26,898 for the whole set. The best public scores sit near 122,500.</li>
+<li>Values that are reused much later must stay live in a register. A short program can still be unusable if it needs more than 48.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="algorithm">
+<div class="wrap">
+<h2>The algorithm: ruin part of the value set, rebuild it cheaper</h2>
+<div class="cols">
+<div>
+<div class="fig" id="graph" role="img" aria-label="Value graph of the toy program"></div>
+<div class="steps" id="phases"></div>
+</div>
+<div>
+<div class="count"><span id="len">8</span><small>instructions</small></div>
+<p class="note" id="phaseNote"></p>
+<ol class="flow">
+<li><b>Construct seeds.</b> Several greedy builders produce valid starting sets: addition sequences (Bos–Coster), near-miss products <code>A×B ± r</code>, and windowed builds that let values expire to save registers. The engine keeps the best.</li>
+<li><b>Ruin.</b> Remove a value together with its <em>exclusive support</em>, meaning the values that exist only to build it. Any cheaper rebuild is then a net gain. Other moves remove a few random values, add one value that lets others be re-derived more cheaply, or drop a value no target needs.</li>
+<li><b>Recreate.</b> Re-derive what is lost, cheapest first. A missing target is checked one step away (any pair of present values), then two steps, then three, and finally split as <code>A×B ± r</code>.</li>
+<li><b>Accept or roll back.</b> Simulated annealing decides. The objective is the length plus a penalty for each register beyond 48. Rejected moves are undone from an undo log, so the state is never copied.</li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="registers">
+<div class="wrap cols">
+<div>
+<h2>Fitting into 48 registers</h2>
+<p>A value set is a graph, not a program. To emit instructions the engine orders the graph so that values die soon after their last use. It uses greedy list scheduling, then an annealer that slides single instructions within their dependency window to lower the peak number of live values. Register indices are assigned last, reusing a freed register for each new result.</p>
+<p>Programs that need more than 48 registers are not thrown away. They pay a penalty in the search objective, which steers the search back toward schedules that fit. The windowed seeds help a lot on puzzles with many targets, because no value is kept for longer than a few targets.</p>
+</div>
+<div>
+<h3>Where one search move spends its time</h3>
+<div class="bars" id="profile"></div>
+<p class="ref">Sampled profile of the Rust engine on one large puzzle. Repair dominates, so faster data structures alone gave about 2× more moves. Better-aimed moves are what doubled the gains.</p>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="results">
+<div class="wrap">
+<h2>Each step of the pipeline has cut the total</h2>
+<div class="cols">
+<div>
+<div class="bars" id="scores"></div>
+<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Only the 210,309 entry has been submitted to Kaggle so far, and Kaggle's score matched ours exactly.</p>
+</div>
+<div>
+<h3>What the search moves bought</h3>
+<div class="scroll"><table>
+<thead><tr><th>Engine on 70 puzzles, 4 s each</th><th class="num">Saved</th></tr></thead>
+<tbody>
+<tr><td>Previous engine (rebuilt state every move)</td><td class="num">~103</td></tr>
+<tr><td>Incremental state + undo log</td><td class="num">~72</td></tr>
+<tr><td>+ exclusive-support ruin, targeted swap</td><td class="num">~169</td></tr>
+<tr><td>+ tuned move mix</td><td class="num">~197</td></tr>
+</tbody></table></div>
+<p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
+<h3>Next</h3>
+<p>Make repair cheaper by finding two-step sums with a sorted scan instead of random sampling, run long multi-seed jobs on the puzzles furthest from their lower bound, and merge strong public programs in as extra seeds.</p>
+</div>
+</div>
+</div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+/* Toy program: registers hold [value]; each step = op, sources, destination, result. */
+const prog=[["/",0,0,1,1],["+",0,0,2,6],["+",2,1,2,7],["*",2,0,3,21],["-",3,1,3,20],["*",3,2,1,140]];
+const sym={"+":"+","-":"−","*":"×","/":"÷"};
+const targets=[7,20,140];
+const notes=["Register 0 holds the starting value 3. The others are empty.","3 ÷ 3 = 1 into register 1. A unit is handy for ±1 corrections.","3 + 3 = 6 into register 2.","6 + 1 = 7 overwrites register 2, since 6 is never needed again. First target.","7 × 3 = 21 into register 3.","21 − 1 = 20 overwrites register 3. Second target.","20 × 7 = 140 into register 1, whose value 1 is no longer needed. All targets done in 6 instructions."];
+let t=0,timer=null;
+$("tape").innerHTML=prog.map((p,k)=>`<div><span class="n">${k+1}</span><span>["${p[0]}",${p[1]},${p[2]},${p[3]}]</span><span>R${p[1]} ${sym[p[0]]} R${p[2]} = <span class="${targets.includes(p[4])?"hit":""}">${p[4]}</span></span></div>`).join("");
+function renderCalc(){
+const r=[3,null,null,null];const got=new Set();
+for(let k=0;k<t;k++){const p=prog[k];r[p[3]]=p[4];if(targets.includes(p[4]))got.add(p[4])}
+const cur=t>0?prog[t-1]:null;
+$("regs").innerHTML=r.map((v,i)=>`<div class="reg ${v===null?"empty":""} ${cur&&cur[3]===i?"write":cur&&(cur[1]===i||cur[2]===i)&&cur[3]!==i?"read":""}"><small>R${i}</small><b>${v===null?"–":v}</b></div>`).join("");
+$("targets").innerHTML=targets.map(v=>`<span class="chip ${got.has(v)?"got":""}">${v}</span>`).join("");
+[...$("tape").children].forEach((d,k)=>{d.className=k<t-1?"done":k===t-1?"now":""});
+$("note").textContent=notes[t];
+}
+function stop(){clearInterval(timer);timer=null;$("play").textContent="Play"}
+function advance(){if(t<prog.length){t++;renderCalc()}else stop()}
+$("play").onclick=()=>{if(timer){stop();return}if(t>=prog.length)t=0;renderCalc();$("play").textContent="Pause";timer=setInterval(advance,1300)};
+$("step").onclick=()=>{stop();if(t>=prog.length)t=0;else t++;renderCalc()};
+$("reset").onclick=()=>{stop();t=0;renderCalc()};
+renderCalc();
+if(!matchMedia("(prefers-reduced-motion: reduce)").matches){$("play").click()}
+
+/* Value graph: positions as fractions of the box; defs = value -> [op, left, right]. */
+const pos={3:[.07,.5],1:[.27,.2],6:[.27,.8],2:[.5,.08],7:[.5,.42],12:[.5,.86],21:[.68,.56],18:[.7,.86],20:[.87,.66],140:[.9,.24]};
+const before={1:["÷",3,3],6:["+",3,3],7:["+",6,1],2:["−",3,1],12:["+",6,6],18:["+",12,6],20:["+",18,2],140:["×",20,7]};
+const after={1:["÷",3,3],6:["+",3,3],7:["+",6,1],21:["×",7,3],20:["−",21,1],140:["×",20,7]};
+const phases=[
+{name:"Start",defs:before,removed:[],added:[],waiting:[],len:8,note:"A seed from the greedy builder: 8 instructions. 20 is reached through 2, 12 and 18, which nothing else uses."},
+{name:"Ruin",defs:before,removed:[20,2,12,18],added:[],waiting:[140],len:4,note:"Remove 20 with its exclusive support (2, 12 and 18). Target 20 is now missing, and target 140 waits for its operand."},
+{name:"Recreate",defs:after,removed:[],added:[21,20],waiting:[],len:6,note:"Repair finds 20 two steps away: 21 = 7 × 3 is one step from the pool, then 20 = 21 − 1. 140 = 20 × 7 is rebuilt as before."},
+{name:"Accept",defs:after,removed:[],added:[],waiting:[],len:6,note:"6 < 8, so annealing accepts. A worse result is accepted only sometimes, more rarely as the temperature falls, and is otherwise rolled back from the undo log."}];
+let ph=0;const tg=new Set(targets);
+const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");$("graph").appendChild(svg);
+function drawGraph(){
+const W=$("graph").clientWidth,H=$("graph").clientHeight,P=phases[ph];
+const R=Math.max(20,Math.min(30,W/22));
+const xy=v=>[R+8+pos[v][0]*(W-2*R-16),R+8+pos[v][1]*(H-2*R-16)];
+const nodes=[3,...Object.keys(P.defs).map(Number)];
+let e="",n="";
+for(const [v,d] of Object.entries(P.defs)){
+for(const o of new Set([d[1],d[2]])){
+const [x1,y1]=xy(o),[x2,y2]=xy(+v),dx=x2-x1,dy=y2-y1,L=Math.hypot(dx,dy);
+const gone=P.removed.includes(+v)||P.removed.includes(o),neu=P.added.includes(+v);
+e+=`<line x1="${x1+dx/L*R}" y1="${y1+dy/L*R}" x2="${x2-dx/L*(R+5)}" y2="${y2-dy/L*(R+5)}" stroke="${gone?"var(--red)":neu?"var(--pine)":"var(--muted)"}" stroke-width="${neu?3:1.8}" ${gone?'stroke-dasharray="5 5" opacity=".6"':""} marker-end="url(#${gone?"ar":neu?"ap":"am"})"/>`}}
+for(const v of nodes){
+const [x,y]=xy(v),gone=P.removed.includes(v),neu=P.added.includes(v),wait=P.waiting.includes(v);
+const fill=v===3?"var(--ink)":tg.has(v)&&!gone?"var(--red)":"var(--bg)";
+const stroke=gone?"var(--red)":neu?"var(--pine)":tg.has(v)?"var(--red)":"var(--ink)";
+const tc=v===3||(tg.has(v)&&!gone)?"var(--bg)":"var(--ink)";
+n+=`<g opacity="${gone?.35:wait?.45:1}"><circle cx="${x}" cy="${y}" r="${R}" fill="${fill}" stroke="${stroke}" stroke-width="${neu?4:2}" ${gone?'stroke-dasharray="4 4"':""}/><text x="${x}" y="${y+5}" text-anchor="middle" fill="${tc}" style="stroke:none">${v}</text></g>`;
+const d=P.defs[v];if(d&&W>420)n+=`<text x="${x}" y="${y+R+18}" text-anchor="middle" fill="var(--muted)" style="font-size:13px">${d[1]}${d[0]}${d[2]}</text>`}
+const mk=(id,c)=>`<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`;
+svg.innerHTML=`<defs>${mk("am","var(--muted)")}${mk("ar","var(--red)")}${mk("ap","var(--pine)")}</defs>${e}${n}`;
+$("len").textContent=P.len;$("phaseNote").textContent=P.note;
+[...$("phases").children].forEach((b,k)=>b.setAttribute("aria-pressed",k===ph));
+}
+$("phases").innerHTML=phases.map((p,k)=>`<button data-k="${k}">${k+1}. ${p.name}</button>`).join("");
+$("phases").onclick=ev=>{const b=ev.target.closest("button");if(!b)return;ph=+b.dataset.k;drawGraph()};
+const graphObserver=new ResizeObserver(drawGraph);graphObserver.observe($("graph"));
+let auto=matchMedia("(prefers-reduced-motion: reduce)").matches?null:setInterval(()=>{ph=(ph+1)%phases.length;drawGraph()},3200);
+$("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
+
+const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
+$("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves (current)",184290,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
+$("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
+}
+</script>
+</body>
+</html>
