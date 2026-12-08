@@ -142,7 +142,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <div class="count"><span id="len">8</span><small>instructions</small></div>
 <p class="note" id="phaseNote"></p>
 <ol class="flow">
-<li><b>Construct seeds.</b> Several greedy builders produce valid starting sets: addition sequences (Bos–Coster), near-miss products <code>A×B ± r</code>, and windowed builds that let values expire to save registers. The engine keeps the best.</li>
+<li><b>Construct seeds.</b> The strongest seed is a backward beam search. For each target it builds a dictionary of every value two instructions away from a small set of leaves: powers of two, small odd numbers, starting values, earlier targets and recent values. It then reduces the target backward, <code>v = c·f ± a</code>, until the remainder is in the dictionary. Several beam settings, greedy builders and windowed builds that let values expire to save registers all compete, and the engine keeps the best.</li>
 <li><b>Ruin.</b> Remove a value together with its <em>exclusive support</em>, meaning the values that exist only to build it. Any cheaper rebuild is then a net gain. Other moves remove a few random values, add one value that lets others be re-derived more cheaply, or drop a value no target needs.</li>
 <li><b>Recreate.</b> Re-derive what is lost, cheapest first. A missing target is checked one step away (any pair of present values), then two steps, then three, and finally split as <code>A×B ± r</code>.</li>
 <li><b>Accept or roll back.</b> Simulated annealing decides. The objective is the length plus a penalty for each register beyond 48. Rejected moves are undone from an undo log, so the state is never copied.</li>
@@ -187,7 +187,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Make repair cheaper by finding two-step sums with a sorted scan instead of random sampling, run long multi-seed jobs on the puzzles furthest from their lower bound, and merge strong public programs in as extra seeds.</p>
+<p>Beam seeds alone cut the total by 11%, and longer searches matter less than better seeds. The next steps are a wider portfolio of beam settings per puzzle, deeper exact repair (meet-in-the-middle over two-step values), and more compute.</p>
 </div>
 </div>
 </div>
@@ -262,7 +262,7 @@ $("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
 
 const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
 $("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
-const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves (current)",181879,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds (current)",160316,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
 $("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
 }
 </script>
