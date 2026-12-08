@@ -1,7 +1,5 @@
 //! Values, operators and the derivation rules of the Elf Calculator.
 
-use rustc_hash::FxHashSet;
-
 pub type Value = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,43 +70,39 @@ pub fn apply(operator: Operator, left: Value, right: Value, value_limit: Value) 
     (result > 0 && result <= value_limit).then_some(result)
 }
 
-/// One way to compute `value` from two members of `available` (never from `value` itself).
+/// One way to compute `value` from two values for which `contains` holds (never from `value` itself),
+/// scanning `candidates` as the first operand (candidates failing `contains` are skipped).
 pub fn find_definition(
     value: Value,
-    available: &FxHashSet<Value>,
-    available_list: &[Value],
+    contains: impl Fn(Value) -> bool,
+    candidates: &[Value],
 ) -> Option<Definition> {
-    for &operand in available_list {
-        if operand == value {
+    for &operand in candidates {
+        if operand == value || !contains(operand) {
             continue;
         }
         if operand < value {
             let other = value - operand;
-            if available.contains(&other) {
+            if contains(other) {
                 return Some(Definition::new(Operator::Add, operand, other));
             }
             if operand > 1 && value % operand == 0 {
                 let other = value / operand;
-                if available.contains(&other) {
+                if contains(other) {
                     return Some(Definition::new(Operator::Multiply, operand, other));
                 }
             }
         } else {
             let other = operand - value;
-            if other != value && available.contains(&other) {
+            if other != value && contains(other) {
                 return Some(Definition::new(Operator::Subtract, operand, other));
             }
             if operand % value == 0 {
                 let other = operand / value;
-                if other != value && available.contains(&other) {
+                if other != value && contains(other) {
                     return Some(Definition::new(Operator::Divide, operand, other));
                 }
             }
-        }
-    }
-    if value == 1 {
-        if let Some(&operand) = available_list.first() {
-            return Some(Definition::new(Operator::Divide, operand, operand));
         }
     }
     None
@@ -162,7 +156,7 @@ pub fn partner_candidates(
 mod tests {
     use super::*;
 
-    fn set(values: &[Value]) -> (FxHashSet<Value>, Vec<Value>) {
+    fn set(values: &[Value]) -> (rustc_hash::FxHashSet<Value>, Vec<Value>) {
         (values.iter().copied().collect(), values.to_vec())
     }
 
@@ -184,7 +178,8 @@ mod tests {
             (60, Operator::Multiply),
             (4, Operator::Divide),
         ] {
-            let definition = find_definition(value, &available, &list).expect("derivable");
+            let definition = find_definition(value, |other| available.contains(&other), &list)
+                .expect("derivable");
             assert_eq!(
                 apply(definition.operator, definition.left, definition.right, 1000),
                 Some(value)
@@ -193,8 +188,8 @@ mod tests {
                 assert_eq!(definition.operator, expected);
             }
         }
-        assert!(find_definition(1000, &available, &list).is_none());
-        let one = find_definition(1, &available, &list).expect("x / x");
+        assert!(find_definition(1000, |other| available.contains(&other), &list).is_none());
+        let one = find_definition(1, |other| available.contains(&other), &list).expect("x / x");
         assert_eq!(apply(one.operator, one.left, one.right, 1000), Some(1));
     }
 

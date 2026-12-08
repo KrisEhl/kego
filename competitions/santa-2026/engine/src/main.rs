@@ -6,10 +6,13 @@
 //!     elf-engine --input tasks.jsonl --output improved.jsonl --seconds 2 --seed 1
 
 mod arithmetic;
+mod closure;
+mod pool;
 mod puzzle;
 mod random;
 mod schedule;
 mod search;
+mod value_set;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -53,16 +56,26 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.register_penalty = value.parse().expect("--register-penalty")
             }
             "--three-step-budget" => {
-                arguments.settings.three_step_budget = value.parse().expect("--three-step-budget")
+                arguments.settings.repair.three_step_budget =
+                    value.parse().expect("--three-step-budget")
             }
             "--factor-budget" => {
-                arguments.settings.factor_budget = value.parse().expect("--factor-budget")
+                arguments.settings.repair.factor_budget = value.parse().expect("--factor-budget")
             }
             "--order-anneal" => {
                 arguments.settings.order_anneal_iterations = value.parse().expect("--order-anneal")
             }
             "--small-limit" => {
                 arguments.settings.small_limit = value.parse().expect("--small-limit")
+            }
+            "--swap-probability" => {
+                arguments.settings.swap_probability = value.parse().expect("--swap-probability")
+            }
+            "--drop-probability" => {
+                arguments.settings.drop_probability = value.parse().expect("--drop-probability")
+            }
+            "--swap-drop-attempts" => {
+                arguments.settings.swap_drop_attempts = value.parse().expect("--swap-drop-attempts")
             }
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")
