@@ -84,6 +84,8 @@ pub struct Settings {
     pub walk_greedy_prune: bool,
     /// Share of the walk's time spent in rebuild moves.
     pub walk_rebuild_share: f64,
+    /// Probability that a rebuild without a one- or two-value answer tries three or four values.
+    pub walk_deep_probability: f64,
 }
 
 impl Default for Settings {
@@ -140,6 +142,7 @@ impl Default for Settings {
             walk_slack: 50,
             walk_greedy_prune: false,
             walk_rebuild_share: 0.2,
+            walk_deep_probability: 0.4,
         }
     }
 }
@@ -663,6 +666,8 @@ struct RebuildScratch {
     known: Vec<Value>,
     one_step: FxHashSet<Value>,
     one_step_list: Vec<Value>,
+    known_set: FxHashSet<Value>,
+    sorted: Vec<Value>,
 }
 
 const REBUILD_MAX_FREED: usize = 6;
@@ -676,6 +681,7 @@ fn walk_rebuild(
     value_limit: Value,
     random: &mut Random,
     may_grow: bool,
+    deep_probability: f64,
     scratch: &mut RebuildScratch,
 ) -> bool {
     let members = set.member_values();
@@ -789,11 +795,18 @@ fn walk_rebuild(
             });
         }
     }
-    let Some((first, second)) = choice else {
-        return false;
+    let mut new_values: Vec<Value> = match choice {
+        Some((first, second)) => [Some(first), second].into_iter().flatten().collect(),
+        None => Vec::new(),
     };
+    if new_values.is_empty() && allowed >= 3 && freed >= 2 && random.unit() < deep_probability {
+        new_values = deep_rebuild(set, x, value_limit, allowed, random, scratch);
+    }
+    if new_values.is_empty() {
+        return false;
+    }
     let mut added: Vec<Value> = Vec::new();
-    for value in [Some(first), second].into_iter().flatten() {
+    for value in new_values {
         if !set.contains(value) {
             set.enumerate(value);
             set.add(value);
@@ -817,6 +830,119 @@ fn walk_rebuild(
         return false;
     }
     true
+}
+
+/// Three or four new values: a product near `x` corrected by an available value
+/// (`x = A * B ± R`, with A, B, R available or one step away and the product new), or a chain
+/// `x = (w1 op w2) op a` with w1, w2 one step away. Returns the new values in build order, or none.
+fn deep_rebuild(
+    set: &TripleSet,
+    x: Value,
+    value_limit: Value,
+    allowed: usize,
+    random: &mut Random,
+    scratch: &mut RebuildScratch,
+) -> Vec<Value> {
+    scratch.known_set.clear();
+    scratch.known_set.extend(scratch.known.iter().copied());
+    scratch.sorted.clear();
+    scratch.sorted.extend(scratch.one_step.iter().copied());
+    scratch.sorted.extend(scratch.known.iter().copied());
+    scratch.sorted.sort_unstable();
+    scratch.sorted.dedup();
+    let known = &scratch.known;
+    let known_set = &scratch.known_set;
+    let one_step = &scratch.one_step;
+    let sorted = &scratch.sorted;
+    let mut best: Vec<Value> = Vec::new();
+    let mut best_count = allowed + 1;
+    let mut ties = 0usize;
+    let mut checks = 0usize;
+    // Values to add for `needed` (the last one may be outside one_step: it is built from the rest).
+    let mut take = |needed: &[Value], random: &mut Random| {
+        let mut fresh: Vec<Value> = Vec::with_capacity(needed.len());
+        for (index, &value) in needed.iter().enumerate() {
+            if value == x || value == 0 {
+                return;
+            }
+            if known_set.contains(&value) {
+                continue;
+            }
+            if set.contains(value) {
+                return;
+            }
+            if index + 1 < needed.len() && !one_step.contains(&value) {
+                return;
+            }
+            if !fresh.contains(&value) {
+                fresh.push(value);
+            }
+        }
+        if fresh.is_empty() || fresh.len() > best_count {
+            return;
+        }
+        if fresh.len() < best_count {
+            best_count = fresh.len();
+            ties = 0;
+        }
+        ties += 1;
+        if random.below(ties) == 0 {
+            best = fresh;
+        }
+    };
+    let stride = (sorted.len() / 6000).max(1);
+    let offset = random.below(stride);
+    let multipliers = known
+        .iter()
+        .copied()
+        .chain(sorted.iter().copied().skip(offset).step_by(stride));
+    for b in multipliers {
+        if b < 2 || b > x {
+            continue;
+        }
+        let quotient = x / b;
+        let position = sorted.partition_point(|&value| value < quotient);
+        for index in position.saturating_sub(3)..(position + 4).min(sorted.len()) {
+            let a = sorted[index];
+            if a < 2 || a > value_limit / b {
+                continue;
+            }
+            let product = a * b;
+            if product == x {
+                continue;
+            }
+            let correction = product.abs_diff(x);
+            if correction != x
+                && (known_set.contains(&correction) || one_step.contains(&correction))
+                && checks < REBUILD_MAX_CHECKS
+            {
+                checks += 1;
+                take(&[a, b, correction, product], random);
+            }
+        }
+    }
+    if allowed >= 3 && !known.is_empty() {
+        for _ in 0..2 {
+            let a = known[random.below(known.len())];
+            inverse_operands(x, a, value_limit, |y| {
+                if set.contains(y) {
+                    return;
+                }
+                for &first in one_step {
+                    if checks >= REBUILD_MAX_CHECKS {
+                        return;
+                    }
+                    inverse_operands(y, first, value_limit, |second| {
+                        if second != first && one_step.contains(&second) {
+                            checks += 1;
+                            take(&[first, second, y], random);
+                        }
+                    });
+                }
+            });
+        }
+    }
+    if best_count <= allowed { best } else { Vec::new() }
 }
 
 /// Walk over value sets: add a value that joins at least two triples, drop one it makes
@@ -888,7 +1014,14 @@ fn triple_walk(
             let rebuild_started = Instant::now();
             let may_grow = set.cost() < best_cost + settings.walk_slack
                 && random.unit() < up_probability.sqrt();
-            if walk_rebuild(&mut set, problem.value_limit, random, may_grow, &mut scratch) {
+            if walk_rebuild(
+                &mut set,
+                problem.value_limit,
+                random,
+                may_grow,
+                settings.walk_deep_probability,
+                &mut scratch,
+            ) {
                 rebuilds += 1;
             }
             rebuild_seconds += rebuild_started.elapsed().as_secs_f64();

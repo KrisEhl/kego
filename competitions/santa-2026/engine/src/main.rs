@@ -120,6 +120,9 @@ fn parse_arguments() -> Arguments {
             "--walk-rebuild" => {
                 arguments.settings.walk_rebuild_share = value.parse().expect("--walk-rebuild")
             }
+            "--walk-deep" => {
+                arguments.settings.walk_deep_probability = value.parse().expect("--walk-deep")
+            }
             "--walk-slack" => {
                 arguments.settings.walk_slack = value.parse().expect("--walk-slack")
             }
