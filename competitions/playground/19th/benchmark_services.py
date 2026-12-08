@@ -38,9 +38,9 @@ import optuna
 import pandas as pd
 from lightgbm import LGBMClassifier
 from sklearn.compose import ColumnTransformer
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from xgboost import XGBClassifier
@@ -61,6 +61,7 @@ DEFAULT_MODE = "standard"
 DEFAULT_VARIANT = "fast"
 TRAINING_MODES = ["instant", "standard", "high", "ultra"]
 MODEL_VARIANTS = ["fast", "turbo", "warpspeed"]
+CROSS_VALIDATION_FOLDS = 5
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class DatasetConfig:
     extra_score_columns: list[str] = field(default_factory=list)
     xgboost_trials: int = 60
     xgboost_tuning_seconds: int = 900
+    # Cross-validated models only run up to this training size (None: every size).
+    cross_validation_max_size: int | None = None
 
     @property
     def features(self) -> list[str]:
@@ -126,6 +129,10 @@ class DatasetConfig:
     @property
     def xgboost_parameters_path(self) -> Path:
         return self.results_directory / "xgboost_tuned_parameters.json"
+
+    @property
+    def xgboost_cross_validated_parameters_path(self) -> Path:
+        return self.results_directory / "xgboost_tuned_cv_parameters.json"
 
     @property
     def cache_directory(self) -> Path:
@@ -230,6 +237,7 @@ FRAUD = DatasetConfig(
         "n_jobs": -1,
     },
     early_stopping_rounds=100,
+    cross_validation_max_size=20000,
 )
 
 DATASETS = {config.name: config for config in [HEART, FRAUD]}
@@ -314,6 +322,13 @@ def load_sample(config: DatasetConfig, size: int) -> pd.DataFrame:
     return pd.read_csv(config.samples_directory / f"train_{size}.csv")
 
 
+def check_holdout_unseen(sample: pd.DataFrame, holdout: pd.DataFrame) -> None:
+    """Fail loudly if any holdout row is in a training sample."""
+    overlap = set(sample["id"]) & set(holdout["id"])
+    if overlap:
+        raise ValueError(f"{len(overlap)} holdout rows are in the training sample")
+
+
 def load_holdout(config: DatasetConfig) -> pd.DataFrame:
     """Load holdout features and labels with a binary label column."""
     features = pd.read_csv(config.samples_directory / "holdout_features.csv")
@@ -340,6 +355,25 @@ def lightgbm_features(config: DatasetConfig, frame: pd.DataFrame) -> pd.DataFram
     return features
 
 
+def averaged_tree_predictor(config: DatasetConfig, features: pd.DataFrame, models: list) -> Callable:
+    """Predict with the mean of tree models, aligning categoricals to the training categories."""
+    categories = {column: features[column].cat.categories for column in config.categorical_features}
+
+    def predict(other: pd.DataFrame) -> np.ndarray:
+        other_features = other[config.features].copy()
+        for column, column_categories in categories.items():
+            other_features[column] = pd.Categorical(other_features[column], categories=column_categories)
+        return np.mean([model.predict_proba(other_features)[:, 1] for model in models], axis=0)
+
+    return predict
+
+
+def stratified_folds(labels: np.ndarray, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Stratified (train, validation) index pairs for cross-validation."""
+    splitter = StratifiedKFold(n_splits=CROSS_VALIDATION_FOLDS, shuffle=True, random_state=seed)
+    return list(splitter.split(np.zeros(len(labels)), labels))
+
+
 def fit_lightgbm(config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray, seed: int) -> Callable:
     """Fit LightGBM, early-stopping on 20% of the training rows, never on the holdout."""
     features = lightgbm_features(config, frame)
@@ -353,15 +387,7 @@ def fit_lightgbm(config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray,
         eval_set=[(stop_features, stop_labels)],
         callbacks=[lightgbm.early_stopping(config.early_stopping_rounds, verbose=False)],
     )
-    categories = {column: fit_features[column].cat.categories for column in config.categorical_features}
-
-    def predict(other: pd.DataFrame) -> np.ndarray:
-        other_features = other[config.features].copy()
-        for column, column_categories in categories.items():
-            other_features[column] = pd.Categorical(other_features[column], categories=column_categories)
-        return model.predict_proba(other_features)[:, 1]
-
-    return predict
+    return averaged_tree_predictor(config, features, [model])
 
 
 def fit_logistic_regression(config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray, seed: int) -> Callable:
@@ -372,6 +398,41 @@ def fit_logistic_regression(config: DatasetConfig, frame: pd.DataFrame, labels: 
     model: Pipeline = make_pipeline(
         ColumnTransformer(transformers), LogisticRegression(max_iter=2000, random_state=seed)
     )
+    model.fit(frame[config.features], labels)
+    return lambda other: model.predict_proba(other[config.features])[:, 1]
+
+
+def fit_lightgbm_cross_validated(config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray, seed: int) -> Callable:
+    """One LightGBM per fold, each early-stopped on its own fold; predictions are the fold mean."""
+    features = lightgbm_features(config, frame)
+    models = []
+    for train_index, validation_index in stratified_folds(labels, seed):
+        model = LGBMClassifier(**{**config.lightgbm_params, "random_state": seed})
+        model.fit(
+            features.iloc[train_index],
+            labels[train_index],
+            eval_set=[(features.iloc[validation_index], labels[validation_index])],
+            callbacks=[lightgbm.early_stopping(config.early_stopping_rounds, verbose=False)],
+        )
+        models.append(model)
+    return averaged_tree_predictor(config, features, models)
+
+
+def fit_logistic_regression_cross_validated(
+    config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray, seed: int
+) -> Callable:
+    """Logistic regression with the regularization strength chosen by cross-validated AUC."""
+    transformers = [("numeric", StandardScaler(), config.numeric_features)]
+    if config.categorical_features:
+        transformers.append(("categorical", OneHotEncoder(handle_unknown="ignore"), config.categorical_features))
+    classifier = LogisticRegressionCV(
+        Cs=np.logspace(-4, 2, 13),
+        cv=StratifiedKFold(n_splits=CROSS_VALIDATION_FOLDS, shuffle=True, random_state=seed),
+        scoring="roc_auc",
+        max_iter=2000,
+        random_state=seed,
+    )
+    model: Pipeline = make_pipeline(ColumnTransformer(transformers), classifier)
     model.fit(frame[config.features], labels)
     return lambda other: model.predict_proba(other[config.features])[:, 1]
 
@@ -416,25 +477,73 @@ def fit_xgboost_with(
     return model, roc_auc_score(stop_labels, model.predict_proba(stop_features)[:, 1])
 
 
-def tuned_xgboost_parameters(config: DatasetConfig, features: pd.DataFrame, labels: np.ndarray) -> dict:
-    """Optuna-tuned XGBoost parameters for one training sample, cached by sample size.
+def fit_xgboost_folds(
+    config: DatasetConfig, features: pd.DataFrame, labels: np.ndarray, parameters: dict, seed: int
+) -> tuple[list[XGBClassifier], float]:
+    """One XGBoost per stratified fold, each early-stopped on its own fold.
 
-    Every trial trains on 80% of the sample and is scored on the other 20%; the holdout is
-    never seen. The study stops after `xgboost_trials` trials or `xgboost_tuning_seconds`.
+    Returns the fold models and the AUC of the pooled out-of-fold predictions. Pooling keeps
+    the score usable when a fold holds only a handful of positives.
     """
-    stored = json.loads(config.xgboost_parameters_path.read_text()) if config.xgboost_parameters_path.exists() else {}
-    key = str(len(features))
-    if key in stored:
-        return stored[key]["parameters"]
+    models = []
+    out_of_fold = np.zeros(len(labels))
+    for train_index, validation_index in stratified_folds(labels, seed):
+        model = XGBClassifier(
+            **XGBOOST_FIXED_PARAMETERS,
+            **parameters,
+            early_stopping_rounds=config.early_stopping_rounds,
+            random_state=seed,
+        )
+        validation_features = features.iloc[validation_index]
+        model.fit(
+            features.iloc[train_index],
+            labels[train_index],
+            eval_set=[(validation_features, labels[validation_index])],
+            verbose=False,
+        )
+        out_of_fold[validation_index] = model.predict_proba(validation_features)[:, 1]
+        models.append(model)
+    return models, roc_auc_score(labels, out_of_fold)
+
+
+def tuned_xgboost_parameters(config: DatasetConfig, features: pd.DataFrame, labels: np.ndarray) -> dict:
+    """Optuna-tuned XGBoost parameters for one sample, each trial scored on a single 80/20 split."""
 
     def objective(parameters: dict) -> float:
         _, score = fit_xgboost_with(config, features, labels, parameters, RANDOM_SEED)
         return score
 
+    return cached_xgboost_study(config, config.xgboost_parameters_path, "xgboost_tuned", objective, len(features))
+
+
+def tuned_xgboost_cross_validated_parameters(config: DatasetConfig, features: pd.DataFrame, labels: np.ndarray) -> dict:
+    """Optuna-tuned XGBoost parameters for one sample, each trial scored by 5-fold out-of-fold AUC."""
+
+    def objective(parameters: dict) -> float:
+        _, score = fit_xgboost_folds(config, features, labels, parameters, RANDOM_SEED)
+        return score
+
+    return cached_xgboost_study(
+        config, config.xgboost_cross_validated_parameters_path, "xgboost_tuned_cv", objective, len(features)
+    )
+
+
+def cached_xgboost_study(
+    config: DatasetConfig, path: Path, name: str, objective: Callable[[dict], float], size: int
+) -> dict:
+    """Run (or load) an Optuna study over XGBOOST_SEARCH_SPACE, cached in `path` by sample size.
+
+    The objective only sees the training sample, never the holdout. The study stops after
+    `xgboost_trials` trials or `xgboost_tuning_seconds`.
+    """
+    stored = json.loads(path.read_text()) if path.exists() else {}
+    key = str(size)
+    if key in stored:
+        return stored[key]["parameters"]
     result = run_study(
         objective,
         XGBOOST_SEARCH_SPACE,
-        name="xgboost_tuned",
+        name=name,
         n_trials=config.xgboost_trials,
         timeout_seconds=config.xgboost_tuning_seconds,
         seed=RANDOM_SEED,
@@ -446,10 +555,8 @@ def tuned_xgboost_parameters(config: DatasetConfig, features: pd.DataFrame, labe
         "seconds": round(result.elapsed_seconds),
     }
     config.results_directory.mkdir(parents=True, exist_ok=True)
-    config.xgboost_parameters_path.write_text(
-        json.dumps(dict(sorted(stored.items(), key=lambda item: int(item[0]))), indent=2)
-    )
-    print(f"  xgboost_tuned size={key}: {result.n_trials} trials, inner AUC {result.best_score:.4f}")
+    path.write_text(json.dumps(dict(sorted(stored.items(), key=lambda item: int(item[0]))), indent=2))
+    print(f"  {name} size={key}: {result.n_trials} trials, inner AUC {result.best_score:.4f}")
     return result.best_params
 
 
@@ -458,15 +565,17 @@ def fit_xgboost_tuned(config: DatasetConfig, frame: pd.DataFrame, labels: np.nda
     features = lightgbm_features(config, frame)
     parameters = tuned_xgboost_parameters(config, features, labels)
     model, _ = fit_xgboost_with(config, features, labels, parameters, seed)
-    categories = {column: features[column].cat.categories for column in config.categorical_features}
+    return averaged_tree_predictor(config, features, [model])
 
-    def predict(other: pd.DataFrame) -> np.ndarray:
-        other_features = other[config.features].copy()
-        for column, column_categories in categories.items():
-            other_features[column] = pd.Categorical(other_features[column], categories=column_categories)
-        return model.predict_proba(other_features)[:, 1]
 
-    return predict
+def fit_xgboost_tuned_cross_validated(
+    config: DatasetConfig, frame: pd.DataFrame, labels: np.ndarray, seed: int
+) -> Callable:
+    """XGBoost tuned by cross-validation, refit as one model per fold; predictions are the fold mean."""
+    features = lightgbm_features(config, frame)
+    parameters = tuned_xgboost_cross_validated_parameters(config, features, labels)
+    models, _ = fit_xgboost_folds(config, features, labels, parameters, seed)
+    return averaged_tree_predictor(config, features, models)
 
 
 CLASSICAL_MODELS: list[tuple[str, Callable]] = [
@@ -475,6 +584,14 @@ CLASSICAL_MODELS: list[tuple[str, Callable]] = [
     ("xgboost_tuned", fit_xgboost_tuned),
 ]
 CLASSICAL_MODEL_NAMES = [name for name, _ in CLASSICAL_MODELS]
+# Same models with 5-fold cross-validation for early stopping, tuning and regularization. Scored by
+# `baseline --models ...` for comparison; the bootstrap against 19th still uses CLASSICAL_MODELS.
+CROSS_VALIDATED_MODELS: list[tuple[str, Callable]] = [
+    ("lightgbm_cv", fit_lightgbm_cross_validated),
+    ("logistic_regression_cv", fit_logistic_regression_cross_validated),
+    ("xgboost_tuned_cv", fit_xgboost_tuned_cross_validated),
+]
+CROSS_VALIDATED_MODEL_NAMES = [name for name, _ in CROSS_VALIDATED_MODELS]
 
 
 def xgboost_submission(config: DatasetConfig) -> None:
@@ -517,9 +634,13 @@ def baseline(config: DatasetConfig, sizes: list[int] | None, models: list[str] |
     rows = []
     for size in sizes:
         sample = load_sample(config, size)
+        check_holdout_unseen(sample, holdout)
         labels = sample[config.target].astype(int).to_numpy()
-        for model_name, fit_function in CLASSICAL_MODELS:
+        for model_name, fit_function in [*CLASSICAL_MODELS, *CROSS_VALIDATED_MODELS]:
             if model_name not in models:
+                continue
+            too_large = config.cross_validation_max_size is not None and size > config.cross_validation_max_size
+            if model_name in CROSS_VALIDATED_MODEL_NAMES and too_large:
                 continue
             seed_scores = []
             for seed in range(config.baseline_seeds):
@@ -627,6 +748,7 @@ def classical_predictions_for(config: DatasetConfig, size: int, holdout: pd.Data
             continue
         if sample is None:
             sample = load_sample(config, size)
+            check_holdout_unseen(sample, holdout)
         sample_labels = sample[config.target].astype(int).to_numpy()
         seed_predictions = [
             fit_function(config, sample, sample_labels, seed)(holdout) for seed in range(config.baseline_seeds)
@@ -708,7 +830,12 @@ def main() -> None:
     subparsers.add_parser("prepare")
     baseline_parser = subparsers.add_parser("baseline")
     baseline_parser.add_argument("--sizes", type=int, nargs="+", help="Rerun only these sizes; keep the rest")
-    baseline_parser.add_argument("--models", choices=CLASSICAL_MODEL_NAMES, nargs="+", help="Rerun only these models")
+    baseline_parser.add_argument(
+        "--models",
+        choices=[*CLASSICAL_MODEL_NAMES, *CROSS_VALIDATED_MODEL_NAMES],
+        nargs="+",
+        help="Rerun only these models (default: the classical models without cross-validation)",
+    )
     subparsers.add_parser("score-rimay")
     subparsers.add_parser("summary")
     subparsers.add_parser("xgboost-submission")
