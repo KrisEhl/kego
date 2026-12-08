@@ -86,6 +86,12 @@ pub struct Settings {
     pub walk_rebuild_share: f64,
     /// Probability that a rebuild without a one- or two-value answer tries three or four values.
     pub walk_deep_probability: f64,
+    /// Programs at least this long check the registers every `walk_register_check_every`
+    /// changes and return to the last fitting set when they no longer fit.
+    pub walk_register_check_size: usize,
+    pub walk_register_check_every: u64,
+    /// Order-annealing moves of a register check.
+    pub walk_register_anneal: usize,
 }
 
 impl Default for Settings {
@@ -143,6 +149,9 @@ impl Default for Settings {
             walk_greedy_prune: false,
             walk_rebuild_share: 0.2,
             walk_deep_probability: 0.4,
+            walk_register_check_size: 60,
+            walk_register_check_every: 50,
+            walk_register_anneal: 4_000,
         }
     }
 }
@@ -945,6 +954,44 @@ fn deep_rebuild(
     if best_count <= allowed { best } else { Vec::new() }
 }
 
+/// Derivations ordered after `positions` (from the last schedule that fit); a value without a
+/// position goes just before the earliest member it shares a triple with.
+fn guided_nodes(
+    set: &mut TripleSet,
+    positions: &FxHashMap<Value, f64>,
+) -> Option<Vec<(Value, Definition)>> {
+    let mut fallback: FxHashMap<Value, f64> = FxHashMap::default();
+    let mut partners: Vec<Value> = Vec::new();
+    for value in set.member_values() {
+        if positions.contains_key(&value) {
+            continue;
+        }
+        partners.clear();
+        set.partners(value, &mut partners);
+        let earliest = partners
+            .iter()
+            .filter_map(|partner| positions.get(partner))
+            .fold(f64::INFINITY, |low, &position| low.min(position));
+        fallback.insert(value, if earliest.is_finite() { earliest - 0.5 } else { 1e9 });
+    }
+    set.derivations_by(|value| {
+        positions
+            .get(&value)
+            .or_else(|| fallback.get(&value))
+            .copied()
+            .unwrap_or(-1.0)
+    })
+}
+
+/// Positions of the values in a scheduled order.
+fn order_positions(nodes: &[(Value, Definition)], order: &[usize]) -> FxHashMap<Value, f64> {
+    order
+        .iter()
+        .enumerate()
+        .map(|(step, &node)| (nodes[node].0, step as f64))
+        .collect()
+}
+
 /// Walk over value sets: add a value that joins at least two triples, drop one it makes
 /// unnecessary (cost-neutral), sometimes keep it without a drop, and prune whatever becomes
 /// unnecessary. Registers are checked only when the set is shorter than the best program.
@@ -955,19 +1002,46 @@ fn triple_walk(
     problem: &Problem,
     settings: &Settings,
     seed_nodes: &[(Value, Definition)],
+    reference_order: Option<&[Value]>,
     seconds: f64,
     random: &mut Random,
     best_length: &mut usize,
     best_program: &mut Option<Vec<Instruction>>,
 ) -> (Vec<(Value, Definition)>, u64) {
-    let mut set = TripleSet::new(&problem.starting_values, &problem.targets, problem.value_limit);
-    for &(value, _) in seed_nodes {
-        if !set.contains(value) {
-            set.enumerate(value);
-            set.add(value);
+    let load = |values: &[Value]| {
+        let mut set =
+            TripleSet::new(&problem.starting_values, &problem.targets, problem.value_limit);
+        for &value in values {
+            if !set.contains(value) {
+                set.enumerate(value);
+                set.add(value);
+            }
         }
-    }
-    set.mark_targets(&problem.targets);
+        set.mark_targets(&problem.targets);
+        set
+    };
+    let seed_values: Vec<Value> = seed_nodes.iter().map(|&(value, _)| value).collect();
+    let mut set = load(&seed_values);
+    // Last state known to fit the registers (large programs drift into sets that do not).
+    let check_registers = seed_nodes.len() >= settings.walk_register_check_size;
+    let mut feasible_values = seed_values;
+    let mut positions: FxHashMap<Value, f64> = match reference_order {
+        Some(values) => {
+            let mut positions = FxHashMap::default();
+            for (step, &value) in values.iter().enumerate() {
+                positions.entry(value).or_insert(step as f64);
+            }
+            positions
+        }
+        None => {
+            let graph = Graph::new(seed_nodes, &problem.starting_values);
+            let (order, _) = graph.best_order(random, 50, 20_000, problem.registers);
+            order_positions(seed_nodes, &order)
+        }
+    };
+    let mut register_checks = 0u64;
+    let mut register_backtracks = 0u64;
+    let mut changes_since_check = 0u64;
     if std::env::var_os("ELF_DEBUG").is_some() {
         eprintln!(
             "{} walk start: cost {} triples {} candidates {}",
@@ -990,6 +1064,8 @@ fn triple_walk(
     let mut scratch = RebuildScratch::default();
     let mut rebuild_seconds = 0.0;
     let mut rebuilds = 0u64;
+    let mut register_failures = 0u64;
+    let mut failed_cost = usize::MAX;
     loop {
         if iterations & 63 == 0 {
             let elapsed = started.elapsed().as_secs_f64();
@@ -1008,6 +1084,37 @@ fn triple_walk(
             }
         }
         iterations += 1;
+        if check_registers && changes_since_check >= settings.walk_register_check_every {
+            changes_since_check = 0;
+            register_checks += 1;
+            let fitted = guided_nodes(&mut set, &positions).and_then(|nodes| {
+                let graph = Graph::new(&nodes, &problem.starting_values);
+                let identity: Vec<usize> = (0..nodes.len()).collect();
+                if register_checks <= 3 && std::env::var_os("ELF_DEBUG").is_some() {
+                    eprintln!(
+                        "{} check {register_checks}: cost {} guided peak {}",
+                        task.id,
+                        nodes.len(),
+                        graph.peak(&identity)
+                    );
+                }
+                let (order, peak) = if graph.peak(&identity) <= problem.registers {
+                    let peak = graph.peak(&identity);
+                    (identity, peak)
+                } else {
+                    graph.anneal_order(identity, settings.walk_register_anneal, problem.registers, random)
+                };
+                (peak <= problem.registers).then(|| order_positions(&nodes, &order))
+            });
+            if let Some(fitted_positions) = fitted {
+                feasible_values = set.member_values();
+                positions = fitted_positions;
+            } else {
+                register_backtracks += 1;
+                set = load(&feasible_values);
+                failed_cost = usize::MAX;
+            }
+        }
         if settings.walk_rebuild_share > 0.0
             && rebuild_seconds < settings.walk_rebuild_share * started.elapsed().as_secs_f64()
         {
@@ -1023,6 +1130,7 @@ fn triple_walk(
                 &mut scratch,
             ) {
                 rebuilds += 1;
+                changes_since_check += 1;
             }
             rebuild_seconds += rebuild_started.elapsed().as_secs_f64();
             walk_check_best(
@@ -1034,6 +1142,9 @@ fn triple_walk(
                 &mut best_nodes,
                 best_length,
                 best_program,
+                &mut register_failures,
+                &mut failed_cost,
+                &positions,
             );
             continue;
         }
@@ -1078,8 +1189,10 @@ fn triple_walk(
                 continue;
             }
             ups += 1;
+            changes_since_check += 1;
         } else {
             accepted += 1;
+            changes_since_check += 1;
             if accepted % 64 == 0 {
                 let mut members = set.member_values();
                 for index in (1..members.len()).rev() {
@@ -1101,11 +1214,14 @@ fn triple_walk(
             &mut best_nodes,
             best_length,
             best_program,
+            &mut register_failures,
+            &mut failed_cost,
+            &positions,
         );
     }
     if std::env::var_os("ELF_DEBUG").is_some() {
         eprintln!(
-            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, final cost {}, best cost {best_cost}",
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}",
             task.id,
             set.cost()
         );
@@ -1124,15 +1240,25 @@ fn walk_check_best(
     best_nodes: &mut Vec<(Value, Definition)>,
     best_length: &mut usize,
     best_program: &mut Option<Vec<Instruction>>,
+    register_failures: &mut u64,
+    failed_cost: &mut usize,
+    positions: &FxHashMap<Value, f64>,
 ) {
-    if set.cost() >= *best_cost {
+    if set.cost() >= *best_cost || set.cost() >= *failed_cost {
         return;
     }
-    let Some(nodes) = set.derivations() else {
+    let Some(nodes) = guided_nodes(set, positions) else {
         return;
     };
     if nodes.len() < *best_length {
         let Some(program) = emit(task, problem, &nodes, random) else {
+            *register_failures += 1;
+            *failed_cost = set.cost();
+            if *register_failures <= 3 && std::env::var_os("ELF_DEBUG").is_some() {
+                let graph = Graph::new(&nodes, &problem.starting_values);
+                let (_, peak) = graph.best_order(random, 200, 50_000, problem.registers);
+                eprintln!("{} walk: cost {} does not fit, peak {peak}", task.id, nodes.len());
+            }
             return;
         };
         *best_length = program.len();
@@ -1186,6 +1312,10 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             prune_dead(&problem, &nodes),
         ));
     }
+    let input_nodes: Option<Vec<(Value, Definition)>> = seeds
+        .iter()
+        .find(|(label, _)| label == "input")
+        .map(|(_, nodes)| nodes.clone());
     let mut best_seed: Option<(Vec<(Value, Definition)>, usize, f64)> = None;
     for (label, nodes) in seeds {
         let (peak, objective) = evaluate(&problem, settings, &nodes, &mut random);
@@ -1217,11 +1347,17 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     let mut seed_nodes = seed_nodes;
     let mut walk_iterations = 0;
     if settings.triple_walk_share > 0.0 {
+        // The input program is known to fit the registers; prefer it unless a seed is shorter.
+        let (walk_seed, reference_order) = match &input_nodes {
+            Some(nodes) if nodes.len() <= seed_nodes.len() => (nodes.clone(), replayed.as_deref()),
+            _ => (seed_nodes.clone(), None),
+        };
         let (nodes, iterations) = triple_walk(
             task,
             &problem,
             settings,
-            &seed_nodes,
+            &walk_seed,
+            reference_order,
             seconds * settings.triple_walk_share,
             &mut random,
             &mut best_length,

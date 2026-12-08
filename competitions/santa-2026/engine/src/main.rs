@@ -123,6 +123,11 @@ fn parse_arguments() -> Arguments {
             "--walk-deep" => {
                 arguments.settings.walk_deep_probability = value.parse().expect("--walk-deep")
             }
+            "--walk-register-check" => {
+                let (size, every) = value.split_once(':').expect("--walk-register-check size:every");
+                arguments.settings.walk_register_check_size = size.parse().expect("size");
+                arguments.settings.walk_register_check_every = every.parse().expect("every");
+            }
             "--walk-slack" => {
                 arguments.settings.walk_slack = value.parse().expect("--walk-slack")
             }

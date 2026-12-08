@@ -7,6 +7,9 @@
 //! every value outside the set, the pairs of members it relates to; values related to at least two
 //! pairs can be derived and also help another member, which makes them the walk's candidates.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use rustc_hash::FxHashMap;
 
 use crate::arithmetic::{Definition, Operator, Value};
@@ -204,6 +207,21 @@ impl TripleSet {
             for slot in [relation.a, relation.b, relation.c] {
                 if slot != NEW {
                     out.push(self.values[slot as usize]);
+                }
+            }
+        }
+    }
+
+    /// Every member sharing a triple with `value` (appended to `out`).
+    pub fn partners(&self, value: Value, out: &mut Vec<Value>) {
+        let Some(&slot) = self.slot_of.get(&value) else {
+            return;
+        };
+        for &id in &self.incident[slot as usize] {
+            let triple = self.triples[id as usize];
+            for member in [triple.a, triple.b, triple.c] {
+                if member != slot {
+                    out.push(self.values[member as usize]);
                 }
             }
         }
@@ -502,7 +520,109 @@ impl TripleSet {
         self.queue.len() + blocked_members == self.members.len()
     }
 
+    /// Like [`Self::derivations`], but among the values ready to be computed the one with the
+    /// smallest `position` comes first, so the order stays close to a reference schedule.
+    pub fn derivations_by(
+        &mut self,
+        position: impl Fn(Value) -> f64,
+    ) -> Option<Vec<(Value, Definition)>> {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        let mut nodes = Vec::new();
+        // (position key, slot, definition); keys are positions scaled to integers.
+        // Ties on position prefer operands computed most recently (short register lifetimes).
+        let mut ready: BinaryHeap<Reverse<(i64, i64, u32, u8, Value, Value)>> = BinaryHeap::new();
+        let key = |value: Value| (position(value) * 1024.0) as i64;
+        let encode = |operator: Operator| match operator {
+            Operator::Add => 0u8,
+            Operator::Subtract => 1,
+            Operator::Multiply => 2,
+            Operator::Divide => 3,
+        };
+        let decode = |code: u8| match code {
+            0 => Operator::Add,
+            1 => Operator::Subtract,
+            2 => Operator::Multiply,
+            _ => Operator::Divide,
+        };
+        let mut known_count = 0usize;
+        let mut pending: Vec<u32> = Vec::new();
+        for index in 0..self.start_slots.len() {
+            let slot = self.start_slots[index];
+            self.known_stamp[slot as usize] = stamp;
+            known_count += 1;
+            pending.push(slot);
+        }
+        if let Some(&one) = self.slot_of.get(&1) {
+            if self.known_stamp[one as usize] != stamp {
+                let start = self.values[self.start_slots[0] as usize];
+                ready.push(Reverse((key(1), 0, one, encode(Operator::Divide), start, start)));
+            }
+        }
+        loop {
+            while let Some(slot) = pending.pop() {
+                for position_in_list in 0..self.incident[slot as usize].len() {
+                    let id = self.incident[slot as usize][position_in_list] as usize;
+                    let triple = self.triples[id];
+                    let (third, operator, left, right) = if triple.a == triple.b {
+                        if triple.a != slot {
+                            continue;
+                        }
+                        let value = self.values[triple.a as usize];
+                        let operator = if triple.multiply { Operator::Multiply } else { Operator::Add };
+                        (triple.c, operator, value, value)
+                    } else {
+                        if self.triple_stamp[id] != stamp {
+                            self.triple_stamp[id] = stamp;
+                            self.triple_seen[id] = 0;
+                        }
+                        self.triple_seen[id] += 1;
+                        if self.triple_seen[id] != 2 {
+                            continue;
+                        }
+                        let (a, b, c) = (
+                            self.values[triple.a as usize],
+                            self.values[triple.b as usize],
+                            self.values[triple.c as usize],
+                        );
+                        let (forward, inverse) = if triple.multiply {
+                            (Operator::Multiply, Operator::Divide)
+                        } else {
+                            (Operator::Add, Operator::Subtract)
+                        };
+                        if self.known_stamp[triple.c as usize] != stamp {
+                            (triple.c, forward, a, b)
+                        } else if self.known_stamp[triple.a as usize] != stamp {
+                            (triple.a, inverse, c, b)
+                        } else if self.known_stamp[triple.b as usize] != stamp {
+                            (triple.b, inverse, c, a)
+                        } else {
+                            continue;
+                        }
+                    };
+                    if self.known_stamp[third as usize] != stamp {
+                        let value = self.values[third as usize];
+                        let recency = -key(left).max(key(right));
+                        ready.push(Reverse((key(value), recency, third, encode(operator), left, right)));
+                    }
+                }
+            }
+            let Some(Reverse((_, _, slot, code, left, right))) = ready.pop() else {
+                break;
+            };
+            if self.known_stamp[slot as usize] == stamp {
+                continue;
+            }
+            self.known_stamp[slot as usize] = stamp;
+            known_count += 1;
+            nodes.push((self.values[slot as usize], Definition::new(decode(code), left, right)));
+            pending.push(slot);
+        }
+        (known_count == self.members.len()).then_some(nodes)
+    }
+
     /// One definition per non-starting member, in an order where operands come first.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn derivations(&mut self) -> Option<Vec<(Value, Definition)>> {
         self.stamp += 1;
         let stamp = self.stamp;
