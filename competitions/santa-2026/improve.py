@@ -45,6 +45,7 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=2.0, help="search time per puzzle")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
+    parser.add_argument("--engine-flags", default="", help='extra engine flags, e.g. "--beam 100:0.18:72:96"')
     parser.add_argument(
         "--ingest-only", action="store_true", help="skip the engine; ingest this seed's existing results"
     )
