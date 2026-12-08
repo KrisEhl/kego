@@ -187,7 +187,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Beam seeds alone cut the total by 11%, and longer searches matter less than better seeds. The next steps are a wider portfolio of beam settings per puzzle, deeper exact repair (meet-in-the-middle over two-step values), and more compute.</p>
+<p>Beam seeds alone cut the total by 11%, and longer searches matter less than better seeds. The same backward beam now also runs inside repair: when a move removes a value, the beam rebuilds it from what the program already holds, saving about six times more per run than repair without it. Rebuilding related values together added nothing. The next steps are a wider portfolio of beam settings per puzzle, exact meet-in-the-middle repair over two-step values, and more compute.</p>
 </div>
 </div>
 </div>
@@ -262,7 +262,7 @@ $("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
 
 const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
 $("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
-const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds (current)",160316,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam (current)",151940,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
 $("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
 }
 </script>
