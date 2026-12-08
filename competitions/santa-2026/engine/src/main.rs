@@ -13,6 +13,7 @@ mod puzzle;
 mod random;
 mod schedule;
 mod search;
+mod triples;
 mod value_set;
 
 use std::fs::File;
@@ -104,6 +105,23 @@ fn parse_arguments() -> Arguments {
             "--targeted-ruin" => {
                 arguments.settings.targeted_ruin_probability =
                     value.parse().expect("--targeted-ruin")
+            }
+            "--triple-walk" => {
+                arguments.settings.triple_walk_share = value.parse().expect("--triple-walk")
+            }
+            "--walk-up" => {
+                let (start, end) = value.split_once(':').expect("--walk-up start:end");
+                arguments.settings.walk_up_start = start.parse().expect("--walk-up start");
+                arguments.settings.walk_up_end = end.parse().expect("--walk-up end");
+            }
+            "--walk-greedy-prune" => {
+                arguments.settings.walk_greedy_prune = value.parse().expect("--walk-greedy-prune")
+            }
+            "--walk-rebuild" => {
+                arguments.settings.walk_rebuild_share = value.parse().expect("--walk-rebuild")
+            }
+            "--walk-slack" => {
+                arguments.settings.walk_slack = value.parse().expect("--walk-slack")
             }
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")

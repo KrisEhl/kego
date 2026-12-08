@@ -18,6 +18,7 @@ use crate::pool::{Pool, RepairSettings, Repairer};
 use crate::puzzle::{Instruction, Task, replay};
 use crate::random::Random;
 use crate::schedule::Graph;
+use crate::triples::TripleSet;
 use crate::value_set::ValueSet;
 
 pub struct Problem {
@@ -72,6 +73,17 @@ pub struct Settings {
     pub targeted_ruin_probability: f64,
     /// Backward beam constructions tried as seeds.
     pub beams: Vec<BeamSettings>,
+    /// Share of the time spent in the triple walk (before the ruin-and-recreate search).
+    pub triple_walk_share: f64,
+    /// Probability of keeping an added value that frees nothing, decaying from start to end.
+    pub walk_up_start: f64,
+    pub walk_up_end: f64,
+    /// How far above the best cost the walk may grow.
+    pub walk_slack: usize,
+    /// Remove every value a swap makes unnecessary (instead of one per swap).
+    pub walk_greedy_prune: bool,
+    /// Share of the walk's time spent in rebuild moves.
+    pub walk_rebuild_share: f64,
 }
 
 impl Default for Settings {
@@ -122,6 +134,12 @@ impl Default for Settings {
                     ..BeamSettings::default()
                 },
             ],
+            triple_walk_share: 1.0,
+            walk_up_start: 0.02,
+            walk_up_end: 0.0005,
+            walk_slack: 50,
+            walk_greedy_prune: false,
+            walk_rebuild_share: 0.2,
         }
     }
 }
@@ -613,6 +631,384 @@ fn emit(
     }
 }
 
+/// Every `w` from which `x` follows in one instruction together with `a`.
+fn inverse_operands(x: Value, a: Value, limit: Value, mut found: impl FnMut(Value)) {
+    if x > a {
+        found(x - a);
+    } else if a > x {
+        found(a - x);
+    }
+    if x <= limit - a {
+        found(x + a);
+    }
+    if a > 1 {
+        if x % a == 0 {
+            found(x / a);
+        }
+        if a > x && a % x == 0 {
+            found(a / x);
+        }
+        if x <= limit / a {
+            found(x * a);
+        }
+    }
+}
+
+/// Reused buffers of the rebuild move.
+#[derive(Default)]
+struct RebuildScratch {
+    gone: Vec<Value>,
+    queue: Vec<Value>,
+    blocked: Vec<Value>,
+    known: Vec<Value>,
+    one_step: FxHashSet<Value>,
+    one_step_list: Vec<Value>,
+}
+
+const REBUILD_MAX_FREED: usize = 6;
+const REBUILD_MAX_CHECKS: usize = 20_000;
+
+/// Pick a value, collect what becomes unnecessary if it were given for free, and re-derive it
+/// with one or two new values (one step from the rest, or two steps through a new value) when that
+/// is not more expensive than what it frees (one more allowed while the walk may grow).
+fn walk_rebuild(
+    set: &mut TripleSet,
+    value_limit: Value,
+    random: &mut Random,
+    may_grow: bool,
+    scratch: &mut RebuildScratch,
+) -> bool {
+    let members = set.member_values();
+    if members.is_empty() {
+        return false;
+    }
+    let x = members[random.below(members.len())];
+    scratch.gone.clear();
+    scratch.queue.clear();
+    set.neighbors(x, &mut scratch.queue);
+    while !scratch.queue.is_empty() && scratch.gone.len() < REBUILD_MAX_FREED {
+        let index = random.below(scratch.queue.len());
+        let candidate = scratch.queue.swap_remove(index);
+        if candidate == x || scratch.gone.contains(&candidate) {
+            continue;
+        }
+        scratch.blocked.clear();
+        scratch.blocked.extend_from_slice(&scratch.gone);
+        scratch.blocked.push(candidate);
+        if set.derivable(Some(x), &scratch.blocked, &mut scratch.known) {
+            scratch.gone.push(candidate);
+            set.neighbors(candidate, &mut scratch.queue);
+        }
+    }
+    let freed = scratch.gone.len();
+    if !(freed >= 2 || (freed == 1 && may_grow && random.below(4) == 0)) {
+        return false;
+    }
+    let allowed = freed + usize::from(may_grow);
+    scratch.blocked.clear();
+    scratch.blocked.extend_from_slice(&scratch.gone);
+    scratch.blocked.push(x);
+    set.derivable(None, &scratch.blocked, &mut scratch.known);
+    let known = &scratch.known;
+    scratch.one_step.clear();
+    for i in 0..known.len() {
+        let y = known[i];
+        for &z in &known[..=i] {
+            if z <= value_limit - y {
+                scratch.one_step.insert(y + z);
+            }
+            if y > 1 && z > 1 && z <= value_limit / y {
+                scratch.one_step.insert(y * z);
+            }
+            let (high, low) = if y >= z { (y, z) } else { (z, y) };
+            if high > low {
+                scratch.one_step.insert(high - low);
+            }
+            if low > 1 && high % low == 0 {
+                scratch.one_step.insert(high / low);
+            }
+        }
+    }
+    let one_step = &scratch.one_step;
+    let is_new = |value: Value| value != x && !set.contains(value);
+    // One new value: x = w op k with w one step from the rest.
+    let mut choice: Option<(Value, Option<Value>)> = None;
+    let mut ties = 0usize;
+    for &k in known {
+        inverse_operands(x, k, value_limit, |w| {
+            if is_new(w) && one_step.contains(&w) {
+                ties += 1;
+                if random.below(ties) == 0 {
+                    choice = Some((w, None));
+                }
+            }
+        });
+    }
+    if choice.is_none() && allowed >= 2 {
+        // Two new values: x = w2 op k with w2 = w1 op k' (w1 one step away), or x = w1 op w2.
+        let mut checks = 0usize;
+        let offset = random.below(known.len().max(1));
+        for index in 0..known.len() {
+            if checks > REBUILD_MAX_CHECKS {
+                break;
+            }
+            let k = known[(index + offset) % known.len()];
+            inverse_operands(x, k, value_limit, |w2| {
+                if !is_new(w2) {
+                    return;
+                }
+                for &k2 in known {
+                    checks += 1;
+                    inverse_operands(w2, k2, value_limit, |w1| {
+                        if w1 != w2 && is_new(w1) && one_step.contains(&w1) {
+                            ties += 1;
+                            if random.below(ties) == 0 {
+                                choice = Some((w1, Some(w2)));
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        scratch.one_step_list.clear();
+        scratch.one_step_list.extend(one_step.iter().copied());
+        let list = &scratch.one_step_list;
+        let offset = random.below(list.len().max(1));
+        for index in 0..list.len().min(REBUILD_MAX_CHECKS) {
+            let w1 = list[(index + offset) % list.len()];
+            if !is_new(w1) {
+                continue;
+            }
+            inverse_operands(x, w1, value_limit, |w2| {
+                if w2 != w1 && is_new(w2) && one_step.contains(&w2) {
+                    ties += 1;
+                    if random.below(ties) == 0 {
+                        choice = Some((w1, Some(w2)));
+                    }
+                }
+            });
+        }
+    }
+    let Some((first, second)) = choice else {
+        return false;
+    };
+    let mut added: Vec<Value> = Vec::new();
+    for value in [Some(first), second].into_iter().flatten() {
+        if !set.contains(value) {
+            set.enumerate(value);
+            set.add(value);
+            added.push(value);
+        }
+    }
+    let mut removed = 0;
+    for index in 0..scratch.gone.len() {
+        let value = scratch.gone[index];
+        if set.contains(value) && set.removable(value) && set.closure_without(value) {
+            set.remove(value);
+            removed += 1;
+        }
+    }
+    if added.len() > removed + usize::from(may_grow) {
+        for &value in added.iter().rev() {
+            if set.contains(value) && set.closure_without(value) {
+                set.remove(value);
+            }
+        }
+        return false;
+    }
+    true
+}
+
+/// Walk over value sets: add a value that joins at least two triples, drop one it makes
+/// unnecessary (cost-neutral), sometimes keep it without a drop, and prune whatever becomes
+/// unnecessary. Registers are checked only when the set is shorter than the best program.
+/// Returns the walk's best value set (in derivation order) and its iteration count.
+#[allow(clippy::too_many_arguments)]
+fn triple_walk(
+    task: &Task,
+    problem: &Problem,
+    settings: &Settings,
+    seed_nodes: &[(Value, Definition)],
+    seconds: f64,
+    random: &mut Random,
+    best_length: &mut usize,
+    best_program: &mut Option<Vec<Instruction>>,
+) -> (Vec<(Value, Definition)>, u64) {
+    let mut set = TripleSet::new(&problem.starting_values, &problem.targets, problem.value_limit);
+    for &(value, _) in seed_nodes {
+        if !set.contains(value) {
+            set.enumerate(value);
+            set.add(value);
+        }
+    }
+    set.mark_targets(&problem.targets);
+    if std::env::var_os("ELF_DEBUG").is_some() {
+        eprintln!(
+            "{} walk start: cost {} triples {} candidates {}",
+            task.id,
+            set.cost(),
+            set.triple_count(),
+            set.candidate_count()
+        );
+    }
+    let mut best_nodes: Vec<(Value, Definition)> = seed_nodes.to_vec();
+    let mut best_cost = set.cost();
+    let started = Instant::now();
+    let mut partners: Vec<Value> = Vec::new();
+    let mut removal: Vec<Value> = Vec::new();
+    let mut iterations = 0u64;
+    let mut accepted = 0u64;
+    let mut proposals = 0u64;
+    let mut ups = 0u64;
+    let mut up_probability = settings.walk_up_start;
+    let mut scratch = RebuildScratch::default();
+    let mut rebuild_seconds = 0.0;
+    let mut rebuilds = 0u64;
+    loop {
+        if iterations & 63 == 0 {
+            let elapsed = started.elapsed().as_secs_f64();
+            if elapsed >= seconds {
+                break;
+            }
+            up_probability = settings.walk_up_start
+                * (settings.walk_up_end / settings.walk_up_start).powf(elapsed / seconds);
+            if iterations % (1 << 17) == 0 && std::env::var_os("ELF_TRACE").is_some() {
+                eprintln!(
+                    "  t {elapsed:.1} up {up_probability:.5} cost {} best {best_cost} candidates {} triples {}",
+                    set.cost(),
+                    set.candidate_count(),
+                    set.triple_count()
+                );
+            }
+        }
+        iterations += 1;
+        if settings.walk_rebuild_share > 0.0
+            && rebuild_seconds < settings.walk_rebuild_share * started.elapsed().as_secs_f64()
+        {
+            let rebuild_started = Instant::now();
+            let may_grow = set.cost() < best_cost + settings.walk_slack
+                && random.unit() < up_probability.sqrt();
+            if walk_rebuild(&mut set, problem.value_limit, random, may_grow, &mut scratch) {
+                rebuilds += 1;
+            }
+            rebuild_seconds += rebuild_started.elapsed().as_secs_f64();
+            walk_check_best(
+                task,
+                problem,
+                &mut set,
+                random,
+                &mut best_cost,
+                &mut best_nodes,
+                best_length,
+                best_program,
+            );
+            continue;
+        }
+        let count = set.candidate_count();
+        if count == 0 {
+            break;
+        }
+        let w = set.candidate(random.below(count));
+        if w == 1 || set.contains(w) {
+            continue;
+        }
+        set.enumerate(w);
+        if set.relations.len() < 2 || !set.relations_derive() {
+            continue;
+        }
+        proposals += 1;
+        set.relation_partners(&mut partners);
+        set.add(w);
+        removal.clear();
+        for &partner in &partners {
+            set.neighbors(partner, &mut removal);
+        }
+        removal.retain(|&value| value != w);
+        removal.sort_unstable();
+        removal.dedup();
+        for index in (1..removal.len()).rev() {
+            removal.swap(index, random.below(index + 1));
+        }
+        let mut removed = 0;
+        for &value in &removal {
+            if set.contains(value) && set.closure_without(value) {
+                set.remove(value);
+                removed += 1;
+                if !settings.walk_greedy_prune {
+                    break;
+                }
+            }
+        }
+        if removed == 0 {
+            if set.cost() > best_cost + settings.walk_slack || random.unit() >= up_probability {
+                set.remove(w);
+                continue;
+            }
+            ups += 1;
+        } else {
+            accepted += 1;
+            if accepted % 64 == 0 {
+                let mut members = set.member_values();
+                for index in (1..members.len()).rev() {
+                    members.swap(index, random.below(index + 1));
+                }
+                for value in members {
+                    if set.removable(value) && set.closure_without(value) {
+                        set.remove(value);
+                    }
+                }
+            }
+        }
+        walk_check_best(
+            task,
+            problem,
+            &mut set,
+            random,
+            &mut best_cost,
+            &mut best_nodes,
+            best_length,
+            best_program,
+        );
+    }
+    if std::env::var_os("ELF_DEBUG").is_some() {
+        eprintln!(
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, final cost {}, best cost {best_cost}",
+            task.id,
+            set.cost()
+        );
+    }
+    (best_nodes, iterations)
+}
+
+/// Record the set if it is shorter than the best so far and fits the registers.
+#[allow(clippy::too_many_arguments)]
+fn walk_check_best(
+    task: &Task,
+    problem: &Problem,
+    set: &mut TripleSet,
+    random: &mut Random,
+    best_cost: &mut usize,
+    best_nodes: &mut Vec<(Value, Definition)>,
+    best_length: &mut usize,
+    best_program: &mut Option<Vec<Instruction>>,
+) {
+    if set.cost() >= *best_cost {
+        return;
+    }
+    let Some(nodes) = set.derivations() else {
+        return;
+    };
+    if nodes.len() < *best_length {
+        let Some(program) = emit(task, problem, &nodes, random) else {
+            return;
+        };
+        *best_length = program.len();
+        *best_program = Some(program);
+    }
+    *best_cost = set.cost();
+    *best_nodes = nodes;
+}
+
 pub struct Outcome {
     pub program: Option<Vec<Instruction>>,
     pub start_length: Option<usize>,
@@ -685,6 +1081,27 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             best_program = Some(program);
         }
     }
+    let mut seed_nodes = seed_nodes;
+    let mut walk_iterations = 0;
+    if settings.triple_walk_share > 0.0 {
+        let (nodes, iterations) = triple_walk(
+            task,
+            &problem,
+            settings,
+            &seed_nodes,
+            seconds * settings.triple_walk_share,
+            &mut random,
+            &mut best_length,
+            &mut best_program,
+        );
+        walk_iterations = iterations;
+        if debug {
+            eprintln!("{} walk: {iterations} iterations, best {best_length}", task.id);
+        }
+        seed_nodes = nodes;
+        (current_peak, current_objective) = evaluate(&problem, settings, &seed_nodes, &mut random);
+    }
+    let seconds = seconds * (1.0 - settings.triple_walk_share);
     let mut state = ValueSet::new(&problem.starting_values, problem.value_limit);
     for &(value, definition) in &seed_nodes {
         state.insert(value, definition);
@@ -716,6 +1133,19 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
         if state.len() as f64 > threshold {
             state.rollback();
+            continue;
+        }
+        if settings.register_penalty == 0.0 {
+            // Registers ignored during the walk: schedule only a new best length.
+            current_objective = state.len() as f64;
+            if state.len() < best_length {
+                scheduled += 1;
+                let nodes = state.ordered_nodes();
+                if let Some(program) = emit(task, &problem, &nodes, &mut random) {
+                    best_length = program.len();
+                    best_program = Some(program);
+                }
+            }
             continue;
         }
         scheduled += 1;
@@ -760,7 +1190,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     Outcome {
         program: best_program,
         start_length,
-        iterations,
+        iterations: iterations + walk_iterations,
     }
 }
 
