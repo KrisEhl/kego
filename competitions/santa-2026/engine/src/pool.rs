@@ -300,13 +300,13 @@ impl<'a, P: Pool> Repairer<'a, P> {
                     continue;
                 }
                 let offer = |child: Value,
-                                 factor: Option<Value>,
-                                 atom: Option<Value>,
-                                 combine: Combine,
-                                 this: &Self,
-                                 history: &mut Vec<Reduction>,
-                                 next: &mut Vec<Reduction>,
-                                 best: &mut (u32, usize)| {
+                             factor: Option<Value>,
+                             atom: Option<Value>,
+                             combine: Combine,
+                             this: &Self,
+                             history: &mut Vec<Reduction>,
+                             next: &mut Vec<Reduction>,
+                             best: &mut (u32, usize)| {
                     if child == 0 || child > limit || child >= value {
                         return;
                     }
