@@ -118,6 +118,42 @@ impl ValueSet {
         self.log.push(Change::Removed(value, definition));
     }
 
+    /// Whether the definitions form a DAG (Kahn's algorithm over computed operands).
+    pub fn is_acyclic(&self) -> bool {
+        let mut missing: FxHashMap<Value, u32> = FxHashMap::default();
+        let mut readers: FxHashMap<Value, Vec<Value>> = FxHashMap::default();
+        let mut ready: Vec<Value> = Vec::new();
+        for (&value, definition) in &self.definitions {
+            let mut count = 0;
+            for operand in [definition.left, definition.right] {
+                if self.definitions.contains_key(&operand)
+                    && (operand != definition.right || definition.left != definition.right)
+                {
+                    count += 1;
+                    readers.entry(operand).or_default().push(value);
+                }
+            }
+            if count == 0 {
+                ready.push(value);
+            }
+            missing.insert(value, count);
+        }
+        let mut done = 0;
+        while let Some(value) = ready.pop() {
+            done += 1;
+            if let Some(value_readers) = readers.get(&value) {
+                for reader in value_readers {
+                    let count = missing.get_mut(reader).expect("reader");
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(*reader);
+                    }
+                }
+            }
+        }
+        done == self.definitions.len()
+    }
+
     /// Dependency order of the computed values (operands first).
     pub fn ordered_nodes(&self) -> Vec<(Value, Definition)> {
         let mut order = Vec::with_capacity(self.definitions.len());

@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::arithmetic::{Definition, Value, find_definition};
+use crate::arithmetic::{Definition, Value, find_definition, partner_candidates};
 use crate::closure::ClosurePool;
 use crate::pool::{Pool, RepairSettings, Repairer};
 use crate::puzzle::{Instruction, Task, replay};
@@ -65,7 +65,10 @@ pub struct Settings {
     /// Share of moves that are cheap swaps / drops (the rest are ruin-and-recreate).
     pub swap_probability: f64,
     pub drop_probability: f64,
-    pub swap_drop_attempts: usize,
+    /// One-step values sampled per swap move.
+    pub swap_candidates: usize,
+    /// Share of ruin moves that remove a value with its exclusive support instead of random values.
+    pub targeted_ruin_probability: f64,
 }
 
 impl Default for Settings {
@@ -87,7 +90,8 @@ impl Default for Settings {
             },
             swap_probability: 0.4,
             drop_probability: 0.1,
-            swap_drop_attempts: 6,
+            swap_candidates: 24,
+            targeted_ruin_probability: 0.8,
         }
     }
 }
@@ -276,35 +280,121 @@ fn random_computed_non_target(
     None
 }
 
-/// Cheap move: add one value that is a single step away, then try to drop a few existing values
-/// that it might make redundant (net gain when two drop, a neutral restructuring when one does).
-fn swap(problem: &Problem, settings: &Settings, state: &mut ValueSet, random: &mut Random) {
-    let keys = state.one_step_keys();
-    if keys.is_empty() {
-        return;
-    }
-    let mut inserted = None;
-    for _ in 0..16 {
-        let candidate = keys[random.below(keys.len())];
-        if let Some(definition) = state.one_step_definition(candidate) {
-            state.insert(candidate, definition);
-            inserted = Some(candidate);
-            break;
+/// How many computed values read each value (each reader counted once).
+fn read_counts(state: &ValueSet) -> FxHashMap<Value, u32> {
+    let mut counts: FxHashMap<Value, u32> = FxHashMap::default();
+    for definition in state.definitions().values() {
+        *counts.entry(definition.left).or_insert(0) += 1;
+        if definition.right != definition.left {
+            *counts.entry(definition.right).or_insert(0) += 1;
         }
     }
-    let Some(inserted) = inserted else {
-        return;
-    };
-    let mut dropped = 0;
-    for _ in 0..settings.swap_drop_attempts {
-        if let Some(value) = random_computed_non_target(problem, state, random) {
-            if value != inserted && try_drop(problem, state, value) {
-                dropped += 1;
-                if dropped == 2 {
-                    break;
-                }
+    counts
+}
+
+/// Values that exist only to build `value`: they would become unread if `value` were rebuilt
+/// some other way (never targets or starting values).
+fn exclusive_support(
+    problem: &Problem,
+    state: &ValueSet,
+    read_count: &FxHashMap<Value, u32>,
+    value: Value,
+) -> Vec<Value> {
+    let mut released: FxHashMap<Value, u32> = FxHashMap::default();
+    let mut support = Vec::new();
+    let mut stack = vec![value];
+    while let Some(current) = stack.pop() {
+        let definition = state.definitions()[&current];
+        let operands: &[Value] = if definition.left == definition.right {
+            &[definition.left][..]
+        } else {
+            &[definition.left, definition.right][..]
+        };
+        for &operand in operands {
+            if !state.definitions().contains_key(&operand) || problem.target_set.contains(&operand)
+            {
+                continue;
+            }
+            let released_reads = released.entry(operand).or_insert(0);
+            *released_reads += 1;
+            if *released_reads == read_count[&operand] {
+                support.push(operand);
+                stack.push(operand);
             }
         }
+    }
+    support
+}
+
+/// Targeted move: add a one-step value `w` that lets existing values be re-derived as `w op x`,
+/// chosen (among a few samples) to free the most operands that only those values read.
+fn swap(problem: &Problem, settings: &Settings, state: &mut ValueSet, random: &mut Random) {
+    let key_count = state.one_step_keys().len();
+    if key_count == 0 {
+        return;
+    }
+    let read_count = read_counts(state);
+    let computed: Vec<(Value, Definition)> = state
+        .definitions()
+        .iter()
+        .map(|(value, definition)| (*value, *definition))
+        .collect();
+    let mut candidates = Vec::with_capacity(8);
+    let mut best: Option<(i64, Value, Vec<(Value, Definition)>)> = None;
+    for _ in 0..settings.swap_candidates {
+        let helper = state.one_step_keys()[random.below(key_count)];
+        if !state.is_one_step(helper) {
+            continue;
+        }
+        let mut gain: i64 = -1;
+        let mut redefinitions: Vec<(Value, Definition)> = Vec::new();
+        for &(value, current) in &computed {
+            let mut freed: i64 = 0;
+            for operand in [current.left, current.right] {
+                if state.definitions().contains_key(&operand)
+                    && !problem.target_set.contains(&operand)
+                    && read_count.get(&operand) == Some(&1)
+                {
+                    freed += 1;
+                }
+            }
+            if current.left == current.right {
+                freed = freed.min(1);
+            }
+            if freed == 0 {
+                continue;
+            }
+            partner_candidates(value, helper, problem.value_limit, &mut candidates);
+            if let Some(&(_, definition)) = candidates
+                .iter()
+                .find(|(other, _)| *other != value && state.contains(*other))
+            {
+                gain += freed;
+                redefinitions.push((value, definition));
+            }
+        }
+        if !redefinitions.is_empty()
+            && best
+                .as_ref()
+                .is_none_or(|(best_gain, _, _)| gain > *best_gain)
+        {
+            best = Some((gain, helper, redefinitions));
+        }
+    }
+    let Some((_, helper, redefinitions)) = best else {
+        return;
+    };
+    let Some(definition) = state.one_step_definition(helper) else {
+        return;
+    };
+    let position = state.log_position();
+    state.insert(helper, definition);
+    for (value, definition) in redefinitions {
+        state.redefine(value, definition);
+    }
+    if !state.is_acyclic() {
+        state.rollback_to(position);
+        return;
     }
     remove_unneeded(problem, state);
 }
@@ -330,10 +420,26 @@ fn ruin_and_recreate(
         return;
     }
     let readers = readers_of(state);
-    let removed_count = 1 + random.below(settings.max_removed.min(computed.len()));
-    let mut removed: Vec<Value> = (0..removed_count)
-        .map(|_| computed[random.below(computed.len())])
-        .collect();
+    let mut removed: Vec<Value> = Vec::new();
+    if random.unit() < settings.targeted_ruin_probability {
+        // Rebuild one value together with everything that exists only for it.
+        let read_count = read_counts(state);
+        let mut best_support: Vec<Value> = Vec::new();
+        for _ in 0..8 {
+            let value = computed[random.below(computed.len())];
+            let support = exclusive_support(problem, state, &read_count, value);
+            if removed.is_empty() || support.len() > best_support.len() {
+                removed = vec![value];
+                best_support = support;
+            }
+        }
+        removed.extend(best_support);
+    } else {
+        let removed_count = 1 + random.below(settings.max_removed.min(computed.len()));
+        removed = (0..removed_count)
+            .map(|_| computed[random.below(computed.len())])
+            .collect();
+    }
     removed.sort_unstable();
     removed.dedup();
     remove_and_settle(state, &readers, &removed);

@@ -74,8 +74,12 @@ fn parse_arguments() -> Arguments {
             "--drop-probability" => {
                 arguments.settings.drop_probability = value.parse().expect("--drop-probability")
             }
-            "--swap-drop-attempts" => {
-                arguments.settings.swap_drop_attempts = value.parse().expect("--swap-drop-attempts")
+            "--swap-candidates" => {
+                arguments.settings.swap_candidates = value.parse().expect("--swap-candidates")
+            }
+            "--targeted-ruin" => {
+                arguments.settings.targeted_ruin_probability =
+                    value.parse().expect("--targeted-ruin")
             }
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")
