@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -68,6 +69,7 @@ def run_engine(
     write_tasks(puzzles, best, path_tasks)
     command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
     command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
+    command += shlex.split(arguments.engine_flags)
     completed = subprocess.run(command)
     if completed.returncode != 0:
         # Results are written as each puzzle finishes: keep what is there.
