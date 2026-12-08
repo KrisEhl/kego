@@ -61,6 +61,9 @@ fn parse_arguments() -> Arguments {
             "--order-anneal" => {
                 arguments.settings.order_anneal_iterations = value.parse().expect("--order-anneal")
             }
+            "--small-limit" => {
+                arguments.settings.small_limit = value.parse().expect("--small-limit")
+            }
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")
             }

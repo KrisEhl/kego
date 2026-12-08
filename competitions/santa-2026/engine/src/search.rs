@@ -56,6 +56,8 @@ pub struct Settings {
     pub order_anneal_iterations: usize,
     pub temperature_start: f64,
     pub temperature_end: f64,
+    /// Values up to this size never expire in the windowed construction.
+    pub small_limit: Value,
     /// Pair-table entries sampled when looking for a three-step derivation.
     pub three_step_budget: usize,
     /// Pair-table entries sampled as near-miss product factors (all closure values are always tried).
@@ -74,6 +76,7 @@ impl Default for Settings {
             order_anneal_iterations: 1_000,
             temperature_start: 0.6,
             temperature_end: 0.05,
+            small_limit: 4_096,
             three_step_budget: 5_000,
             factor_budget: 2_000,
         }
@@ -99,6 +102,13 @@ impl Closure {
             available: problem.start_set.clone(),
             list,
             nodes: Vec::new(),
+        }
+    }
+
+    /// Make an already-computed value usable without recording a new node for it.
+    fn make_available(&mut self, value: Value) {
+        if self.available.insert(value) {
+            self.list.push(value);
         }
     }
 
@@ -511,6 +521,62 @@ fn recreate(
     prune_dead(problem, &repairer.closure.nodes)
 }
 
+/// Build targets in ascending order, reusing only starting values, small values (at most
+/// `small_limit`) and values created for the last `window` targets. Older values expire, which bounds
+/// how long values stay live and so keeps register pressure low.
+fn construct_windowed(
+    problem: &Problem,
+    settings: &Settings,
+    window: usize,
+    small_limit: Value,
+    random: &mut Random,
+) -> Vec<(Value, Definition)> {
+    let mut all_nodes: Vec<(Value, Definition)> = Vec::new();
+    let mut all_values: FxHashSet<Value> = FxHashSet::default();
+    let mut small_values: Vec<Value> = Vec::new();
+    let mut values_per_target: Vec<Vec<Value>> = Vec::new();
+    for &target in &problem.targets {
+        if all_values.contains(&target) {
+            values_per_target.push(Vec::new());
+            continue;
+        }
+        let mut closure = Closure::new(problem);
+        for &value in &small_values {
+            closure.make_available(value);
+        }
+        let recent = values_per_target.len().saturating_sub(window);
+        for values in &values_per_target[recent..] {
+            for &value in values {
+                closure.make_available(value);
+            }
+        }
+        let pairs = PairTable::build(&closure, problem.value_limit);
+        let mut repairer = Repairer {
+            problem,
+            settings,
+            closure,
+            pairs,
+            random: &mut *random,
+            candidates: Vec::with_capacity(8),
+        };
+        repairer.build(target);
+        let mut created = Vec::new();
+        for &(value, definition) in &repairer.closure.nodes {
+            if !all_values.insert(value) {
+                continue;
+            }
+            all_nodes.push((value, definition));
+            if value <= small_limit {
+                small_values.push(value);
+            } else {
+                created.push(value);
+            }
+        }
+        values_per_target.push(created);
+    }
+    prune_dead(problem, &all_nodes)
+}
+
 struct Evaluated {
     nodes: Vec<(Value, Definition)>,
     peak: usize,
@@ -576,14 +642,30 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     }
     let mut current: Option<Evaluated> = None;
     let debug = std::env::var_os("ELF_DEBUG").is_some();
+    let mut seed_nodes: Vec<(String, Vec<(Value, Definition)>)> = Vec::new();
     for values in seeds {
-        let nodes = recreate(&problem, settings, &values, &mut random);
+        seed_nodes.push((
+            format!("{} values", values.len()),
+            recreate(&problem, settings, &values, &mut random),
+        ));
+    }
+    for window in [1, 2, 4] {
+        let nodes = construct_windowed(
+            &problem,
+            settings,
+            window,
+            settings.small_limit,
+            &mut random,
+        );
+        seed_nodes.push((format!("window {window}"), nodes));
+    }
+    for (label, nodes) in seed_nodes {
         let evaluated = evaluate(&problem, settings, nodes, &mut random);
         if debug {
             eprintln!(
-                "{} seed of {} values -> {} nodes, peak {}",
+                "{} seed {} -> {} nodes, peak {}",
                 task.id,
-                values.len(),
+                label,
                 evaluated.nodes.len(),
                 evaluated.peak
             );
