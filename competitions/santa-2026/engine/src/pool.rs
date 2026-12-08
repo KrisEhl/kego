@@ -4,8 +4,39 @@
 //! away, and how to add a value; [`Pool`] abstracts that so the one-off seed construction
 //! ([`crate::closure`]) and the incremental search state ([`crate::value_set`]) share them.
 
+use std::cell::RefCell;
+use std::time::Instant;
+
 use crate::arithmetic::{Definition, Operator, Value, partner_candidates};
 use crate::random::Random;
+
+/// Per-thread counters of how often each repair stage runs, succeeds, and how long it takes.
+#[derive(Default, Clone, Debug)]
+pub struct RepairStats {
+    pub builds: u64,
+    pub one_step_hits: u64,
+    pub two_step_calls: u64,
+    pub two_step_hits: u64,
+    pub two_step_seconds: f64,
+    pub three_step_calls: u64,
+    pub three_step_hits: u64,
+    pub three_step_seconds: f64,
+    pub decompose_calls: u64,
+    pub decompose_scan_seconds: f64,
+}
+
+thread_local! {
+    static STATS: RefCell<RepairStats> = RefCell::new(RepairStats::default());
+}
+
+/// Return this thread's repair counters and reset them.
+pub fn take_stats() -> RepairStats {
+    STATS.with(|stats| std::mem::take(&mut *stats.borrow_mut()))
+}
+
+fn record(update: impl FnOnce(&mut RepairStats)) {
+    STATS.with(|stats| update(&mut stats.borrow_mut()));
+}
 
 pub trait Pool {
     fn value_limit(&self) -> Value;
@@ -82,13 +113,35 @@ impl<'a, P: Pool> Repairer<'a, P> {
         if self.pool.contains(target) {
             return;
         }
+        record(|stats| stats.builds += 1);
         if let Some(definition) = self.pool.one_step_definition(target) {
+            record(|stats| stats.one_step_hits += 1);
             self.push(target, definition);
             return;
         }
-        if self.two_step(target) || self.three_step(target) {
+        let started = Instant::now();
+        let found = self.two_step(target);
+        let seconds = started.elapsed().as_secs_f64();
+        record(|stats| {
+            stats.two_step_calls += 1;
+            stats.two_step_hits += u64::from(found);
+            stats.two_step_seconds += seconds;
+        });
+        if found {
             return;
         }
+        let started = Instant::now();
+        let found = self.three_step(target);
+        let seconds = started.elapsed().as_secs_f64();
+        record(|stats| {
+            stats.three_step_calls += 1;
+            stats.three_step_hits += u64::from(found);
+            stats.three_step_seconds += seconds;
+        });
+        if found {
+            return;
+        }
+        record(|stats| stats.decompose_calls += 1);
         self.decompose(target);
     }
 
@@ -173,6 +226,7 @@ impl<'a, P: Pool> Repairer<'a, P> {
                 add: bool,
             },
         }
+        let scan_started = Instant::now();
         let mut best_cost = f64::INFINITY;
         let mut best: Option<Plan> = None;
         let member_count = self.pool.members().len();
@@ -244,6 +298,8 @@ impl<'a, P: Pool> Repairer<'a, P> {
                 }
             }
         }
+        let scan_seconds = scan_started.elapsed().as_secs_f64();
+        record(|stats| stats.decompose_scan_seconds += scan_seconds);
         match best {
             Some(Plan::Sum(partner, difference)) => {
                 self.build(difference);

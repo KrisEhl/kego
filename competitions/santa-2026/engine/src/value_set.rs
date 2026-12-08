@@ -125,10 +125,13 @@ impl ValueSet {
         let mut ready: Vec<Value> = Vec::new();
         for (&value, definition) in &self.definitions {
             let mut count = 0;
-            for operand in [definition.left, definition.right] {
-                if self.definitions.contains_key(&operand)
-                    && (operand != definition.right || definition.left != definition.right)
-                {
+            let operands: &[Value] = if definition.left == definition.right {
+                &[definition.left][..]
+            } else {
+                &[definition.left, definition.right][..]
+            };
+            for &operand in operands {
+                if self.definitions.contains_key(&operand) {
                     count += 1;
                     readers.entry(operand).or_default().push(value);
                 }
@@ -245,19 +248,15 @@ impl ValueSet {
                 continue;
             };
             if add {
-                match self.pairs.get_mut(&result) {
-                    Some(entry) => entry.count += 1,
-                    None => {
-                        self.pairs.insert(
-                            result,
-                            PairEntry {
-                                count: 1,
-                                index: self.pair_keys.len() as u32,
-                            },
-                        );
-                        self.pair_keys.push(result);
-                    }
+                let next_index = self.pair_keys.len() as u32;
+                let entry = self.pairs.entry(result).or_insert(PairEntry {
+                    count: 0,
+                    index: next_index,
+                });
+                if entry.count == 0 {
+                    self.pair_keys.push(result);
                 }
+                entry.count += 1;
             } else {
                 let entry = self.pairs.get_mut(&result).expect("counted pair");
                 entry.count -= 1;
@@ -342,6 +341,18 @@ mod tests {
         for (index, key) in set.pair_keys.iter().enumerate() {
             assert_eq!(set.pairs[key].index as usize, index);
         }
+    }
+
+    #[test]
+    fn is_acyclic_detects_cycles_through_self_pairs() {
+        let mut set = ValueSet::new(&[3], 1_000);
+        set.insert(6, Definition::new(Operator::Add, 3, 3));
+        set.insert(12, Definition::new(Operator::Add, 6, 6));
+        assert!(set.is_acyclic());
+        set.redefine(6, Definition::new(Operator::Divide, 12, 2));
+        set.insert(2, Definition::new(Operator::Subtract, 3, 1));
+        set.insert(1, Definition::new(Operator::Divide, 3, 3));
+        assert!(!set.is_acyclic(), "6 -> 12 = 6 + 6 -> 6 is a cycle");
     }
 
     #[test]

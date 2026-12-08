@@ -1,4 +1,9 @@
 //! Ordering a value set's definitions and fitting them into the registers.
+//!
+//! Values live in one index space of "slots": `0..start_count` are the distinct starting values and
+//! `start_count + i` is computed node `i`, so read counts are plain arrays (no hashing in hot loops).
+
+use std::cell::RefCell;
 
 use rustc_hash::FxHashMap;
 
@@ -6,93 +11,113 @@ use crate::arithmetic::{Definition, Value};
 use crate::puzzle::Instruction;
 use crate::random::Random;
 
-/// A dependency graph over the computed values: operands are node indices or starting values.
+/// A dependency graph over the computed values.
 pub struct Graph<'a> {
     pub nodes: &'a [(Value, Definition)],
-    starting_values: &'a [Value],
-    /// For node `i`: its distinct operands as `Operand`s.
-    operands: Vec<Vec<Operand>>,
-    /// Readers of each node / starting value (distinct node indices).
-    node_readers: Vec<Vec<usize>>,
-    start_readers: FxHashMap<Value, usize>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operand {
-    Node(usize),
-    Start(Value),
+    /// Distinct starting values and the register each one starts in.
+    start_values: Vec<Value>,
+    start_registers: Vec<usize>,
+    start_count: usize,
+    starting_value_count: usize,
+    /// Distinct operand slots of each node (1 or 2).
+    operands: Vec<([u32; 2], u8)>,
+    /// Number of distinct nodes reading each slot.
+    reads: Vec<u32>,
+    /// Readers of each node (node indices), for readiness in list scheduling.
+    node_readers: Vec<Vec<u32>>,
+    live_starts: usize,
+    scratch: RefCell<Vec<u32>>,
 }
 
 impl<'a> Graph<'a> {
     pub fn new(nodes: &'a [(Value, Definition)], starting_values: &'a [Value]) -> Graph<'a> {
-        let index_of: FxHashMap<Value, usize> = nodes
-            .iter()
-            .enumerate()
-            .map(|(index, (value, _))| (*value, index))
-            .collect();
-        let mut operands = Vec::with_capacity(nodes.len());
-        let mut node_readers = vec![Vec::new(); nodes.len()];
-        let mut start_readers: FxHashMap<Value, usize> = FxHashMap::default();
-        for (index, (_, definition)) in nodes.iter().enumerate() {
-            let mut distinct: Vec<Operand> = Vec::with_capacity(2);
-            for operand_value in [definition.left, definition.right] {
-                let operand = match index_of.get(&operand_value) {
-                    Some(&node) => Operand::Node(node),
-                    None => Operand::Start(operand_value),
-                };
-                if !distinct.contains(&operand) {
-                    distinct.push(operand);
-                }
+        let mut slot_of: FxHashMap<Value, u32> = FxHashMap::default();
+        let mut start_values = Vec::new();
+        let mut start_registers = Vec::new();
+        for (register, &value) in starting_values.iter().enumerate() {
+            if !slot_of.contains_key(&value) {
+                slot_of.insert(value, start_values.len() as u32);
+                start_values.push(value);
+                start_registers.push(register);
             }
-            for operand in &distinct {
-                match *operand {
-                    Operand::Node(node) => node_readers[node].push(index),
-                    Operand::Start(value) => *start_readers.entry(value).or_insert(0) += 1,
-                }
-            }
-            operands.push(distinct);
         }
+        let start_count = start_values.len();
+        for (index, (value, _)) in nodes.iter().enumerate() {
+            slot_of.insert(*value, (start_count + index) as u32);
+        }
+        let mut operands = Vec::with_capacity(nodes.len());
+        let mut reads = vec![0u32; start_count + nodes.len()];
+        let mut node_readers = vec![Vec::new(); nodes.len()];
+        for (index, (_, definition)) in nodes.iter().enumerate() {
+            let left = slot_of[&definition.left];
+            let right = slot_of[&definition.right];
+            let entry = if left == right {
+                ([left, left], 1)
+            } else {
+                ([left, right], 2)
+            };
+            for &slot in &entry.0[..entry.1 as usize] {
+                reads[slot as usize] += 1;
+                if slot as usize >= start_count {
+                    node_readers[slot as usize - start_count].push(index as u32);
+                }
+            }
+            operands.push(entry);
+        }
+        let live_starts = (0..start_count).filter(|&slot| reads[slot] > 0).count();
         Graph {
             nodes,
-            starting_values,
+            start_values,
+            start_registers,
+            start_count,
+            starting_value_count: starting_values.len(),
             operands,
+            reads,
             node_readers,
-            start_readers,
+            live_starts,
+            scratch: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn operand_slots(&self, node: usize) -> &[u32] {
+        let (slots, count) = &self.operands[node];
+        &slots[..*count as usize]
+    }
+
+    fn slot_value(&self, slot: u32) -> Value {
+        let slot = slot as usize;
+        if slot >= self.start_count {
+            self.nodes[slot - self.start_count].0
+        } else {
+            self.start_values[slot]
         }
     }
 
     /// List scheduling that keeps few values live; `noise > 0` randomizes ties for restarts.
     pub fn greedy_order(&self, random: &mut Random, noise: f64) -> Vec<usize> {
         let count = self.nodes.len();
-        let mut remaining_node_reads: Vec<usize> = self.node_readers.iter().map(Vec::len).collect();
-        let mut remaining_start_reads = self.start_readers.clone();
-        let mut missing: Vec<usize> = self
-            .operands
-            .iter()
-            .map(|operands| {
-                operands
+        let mut remaining = self.reads.clone();
+        let mut missing: Vec<u32> = (0..count)
+            .map(|node| {
+                self.operand_slots(node)
                     .iter()
-                    .filter(|operand| matches!(operand, Operand::Node(_)))
-                    .count()
+                    .filter(|&&slot| slot as usize >= self.start_count)
+                    .count() as u32
             })
             .collect();
-        let mut ready: Vec<usize> = (0..count).filter(|&index| missing[index] == 0).collect();
+        let mut ready: Vec<usize> = (0..count).filter(|&node| missing[node] == 0).collect();
         let mut order = Vec::with_capacity(count);
         while !ready.is_empty() {
             let mut best_position = 0;
             let mut best_score = f64::INFINITY;
             for (position, &node) in ready.iter().enumerate() {
-                let mut score = if remaining_node_reads[node] > 0 {
+                let mut score = if self.reads[self.start_count + node] > 0 {
                     1.0
                 } else {
                     0.0
                 };
-                for operand in &self.operands[node] {
-                    let last = match *operand {
-                        Operand::Node(other) => remaining_node_reads[other] == 1,
-                        Operand::Start(value) => remaining_start_reads[&value] == 1,
-                    };
-                    if last {
+                for &slot in self.operand_slots(node) {
+                    if remaining[slot as usize] == 1 {
                         score -= 1.0;
                     }
                 }
@@ -106,16 +131,13 @@ impl<'a> Graph<'a> {
             }
             let node = ready.swap_remove(best_position);
             order.push(node);
-            for operand in &self.operands[node] {
-                match *operand {
-                    Operand::Node(other) => remaining_node_reads[other] -= 1,
-                    Operand::Start(value) => *remaining_start_reads.get_mut(&value).unwrap() -= 1,
-                }
+            for &slot in self.operand_slots(node) {
+                remaining[slot as usize] -= 1;
             }
             for &reader in &self.node_readers[node] {
-                missing[reader] -= 1;
-                if missing[reader] == 0 {
-                    ready.push(reader);
+                missing[reader as usize] -= 1;
+                if missing[reader as usize] == 0 {
+                    ready.push(reader as usize);
                 }
             }
         }
@@ -123,56 +145,17 @@ impl<'a> Graph<'a> {
         order
     }
 
-    /// Most registers in use at once when emitting `order`.
-    pub fn peak(&self, order: &[usize]) -> usize {
-        let mut remaining_node_reads: Vec<usize> = self.node_readers.iter().map(Vec::len).collect();
-        let mut remaining_start_reads = self.start_readers.clone();
-        let mut live = self.live_starting_registers();
-        let mut peak = live;
-        for &node in order {
-            for operand in &self.operands[node] {
-                let reads = match *operand {
-                    Operand::Node(other) => &mut remaining_node_reads[other],
-                    Operand::Start(value) => remaining_start_reads.get_mut(&value).unwrap(),
-                };
-                *reads -= 1;
-                if *reads == 0 {
-                    live -= 1;
-                }
-            }
-            peak = peak.max(live + 1);
-            if remaining_node_reads[node] > 0 {
-                live += 1;
-            }
-        }
-        peak
-    }
-
-    fn live_starting_registers(&self) -> usize {
-        let mut seen: Vec<Value> = Vec::new();
-        let mut live = 0;
-        for &value in self.starting_values {
-            if !seen.contains(&value) && self.start_readers.contains_key(&value) {
-                live += 1;
-            }
-            seen.push(value);
-        }
-        live
-    }
-
     /// Peak live registers and the sum of live registers over all steps (a smoother tie-breaker).
     fn pressure(&self, order: &[usize]) -> (usize, usize) {
-        let mut remaining_node_reads: Vec<usize> = self.node_readers.iter().map(Vec::len).collect();
-        let mut remaining_start_reads = self.start_readers.clone();
-        let mut live = self.live_starting_registers();
+        let mut remaining = self.scratch.borrow_mut();
+        remaining.clear();
+        remaining.extend_from_slice(&self.reads);
+        let mut live = self.live_starts;
         let mut peak = live;
         let mut total = 0;
         for &node in order {
-            for operand in &self.operands[node] {
-                let reads = match *operand {
-                    Operand::Node(other) => &mut remaining_node_reads[other],
-                    Operand::Start(value) => remaining_start_reads.get_mut(&value).unwrap(),
-                };
+            for &slot in self.operand_slots(node) {
+                let reads = &mut remaining[slot as usize];
                 *reads -= 1;
                 if *reads == 0 {
                     live -= 1;
@@ -180,11 +163,16 @@ impl<'a> Graph<'a> {
             }
             peak = peak.max(live + 1);
             total += live + 1;
-            if remaining_node_reads[node] > 0 {
+            if self.reads[self.start_count + node] > 0 {
                 live += 1;
             }
         }
         (peak, total)
+    }
+
+    /// Most registers in use at once when emitting `order`.
+    pub fn peak(&self, order: &[usize]) -> usize {
+        self.pressure(order).0
     }
 
     /// Local search over the order: move one instruction within the window its operands and readers
@@ -213,14 +201,14 @@ impl<'a> Graph<'a> {
             let from = random.below(count);
             let node = order[from];
             let mut lowest = 0;
-            for operand in &self.operands[node] {
-                if let Operand::Node(other) = *operand {
-                    lowest = lowest.max(position[other] + 1);
+            for &slot in self.operand_slots(node) {
+                if slot as usize >= self.start_count {
+                    lowest = lowest.max(position[slot as usize - self.start_count] + 1);
                 }
             }
             let mut highest = count;
             for &reader in &self.node_readers[node] {
-                highest = highest.min(position[reader]);
+                highest = highest.min(position[reader as usize]);
             }
             if highest <= lowest + 1 {
                 continue;
@@ -257,6 +245,10 @@ impl<'a> Graph<'a> {
         registers: usize,
     ) -> (Vec<usize>, usize) {
         let mut best_order = self.greedy_order(random, 0.0);
+        if best_order.len() != self.nodes.len() {
+            // A cycle: no order exists. Report an impossible peak instead of panicking later.
+            return (best_order, usize::MAX);
+        }
         let mut best_peak = self.peak(&best_order);
         let identity: Vec<usize> = (0..self.nodes.len()).collect();
         let identity_peak = self.peak(&identity);
@@ -283,53 +275,40 @@ impl<'a> Graph<'a> {
 
     /// Register-allocated instructions for `order`; `None` if more registers would be needed.
     pub fn emit(&self, order: &[usize], registers: usize) -> Option<Vec<Instruction>> {
-        let mut last_use_node = vec![usize::MAX; self.nodes.len()];
-        let mut last_use_start: FxHashMap<Value, usize> = FxHashMap::default();
+        let slot_count = self.reads.len();
+        let mut last_use = vec![usize::MAX; slot_count];
         for (step, &node) in order.iter().enumerate() {
-            for operand in &self.operands[node] {
-                match *operand {
-                    Operand::Node(other) => last_use_node[other] = step,
-                    Operand::Start(value) => {
-                        last_use_start.insert(value, step);
-                    }
-                }
+            for &slot in self.operand_slots(node) {
+                last_use[slot as usize] = step;
             }
         }
-        let mut start_register: FxHashMap<Value, usize> = FxHashMap::default();
-        let mut free: Vec<usize> = Vec::new();
-        for (register, &value) in self.starting_values.iter().enumerate() {
-            if !start_register.contains_key(&value) && last_use_start.contains_key(&value) {
-                start_register.insert(value, register);
-            } else {
-                free.push(register);
+        let mut register_of = vec![usize::MAX; slot_count];
+        let mut start_register_used = vec![false; self.starting_value_count];
+        for slot in 0..self.start_count {
+            if last_use[slot] != usize::MAX {
+                register_of[slot] = self.start_registers[slot];
+                start_register_used[self.start_registers[slot]] = true;
             }
         }
-        free.extend((self.starting_values.len()..registers).rev());
-        let mut node_register = vec![usize::MAX; self.nodes.len()];
+        let mut free: Vec<usize> = (0..self.starting_value_count)
+            .filter(|&register| !start_register_used[register])
+            .collect();
+        free.extend((self.starting_value_count..registers).rev());
         let mut program = Vec::with_capacity(order.len());
         for (step, &node) in order.iter().enumerate() {
-            let (_, definition) = self.nodes[node];
-            let register_of = |value: Value, node_register: &Vec<usize>| -> usize {
-                match self.operands[node].iter().find(|operand| match operand {
-                    Operand::Node(other) => self.nodes[*other].0 == value,
-                    Operand::Start(start) => *start == value,
-                }) {
-                    Some(Operand::Node(other)) => node_register[*other],
-                    Some(Operand::Start(start)) => start_register[start],
-                    None => unreachable!("operand of its own definition"),
-                }
+            let definition = self.nodes[node].1;
+            let slots = self.operand_slots(node);
+            let slot_of_value = |operand: Value| -> usize {
+                *slots
+                    .iter()
+                    .find(|&&slot| self.slot_value(slot) == operand)
+                    .expect("operand of its own definition") as usize
             };
-            let left = register_of(definition.left, &node_register);
-            let right = register_of(definition.right, &node_register);
-            for operand in &self.operands[node] {
-                match *operand {
-                    Operand::Node(other) if last_use_node[other] == step => {
-                        free.push(node_register[other])
-                    }
-                    Operand::Start(value) if last_use_start[&value] == step => {
-                        free.push(start_register[&value])
-                    }
-                    _ => {}
+            let left = register_of[slot_of_value(definition.left)];
+            let right = register_of[slot_of_value(definition.right)];
+            for &slot in slots {
+                if last_use[slot as usize] == step {
+                    free.push(register_of[slot as usize]);
                 }
             }
             let destination = free.pop()?;
@@ -339,8 +318,9 @@ impl<'a> Graph<'a> {
                 right,
                 destination,
             ));
-            if last_use_node[node] != usize::MAX && last_use_node[node] > step {
-                node_register[node] = destination;
+            let own_slot = self.start_count + node;
+            if last_use[own_slot] != usize::MAX && last_use[own_slot] > step {
+                register_of[own_slot] = destination;
             } else {
                 free.push(destination);
             }

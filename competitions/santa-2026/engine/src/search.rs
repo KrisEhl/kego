@@ -397,6 +397,8 @@ fn swap(problem: &Problem, settings: &Settings, state: &mut ValueSet, random: &m
         return;
     }
     remove_unneeded(problem, state);
+    #[cfg(debug_assertions)]
+    state.assert_consistent("after swap");
 }
 
 /// Cheap move: drop one random non-target value if all targets survive.
@@ -404,6 +406,8 @@ fn drop_one(problem: &Problem, state: &mut ValueSet, random: &mut Random) {
     if let Some(value) = random_computed_non_target(problem, state, random) {
         try_drop(problem, state, value);
         remove_unneeded(problem, state);
+        #[cfg(debug_assertions)]
+        state.assert_consistent("after drop");
     }
 }
 
@@ -549,7 +553,7 @@ fn evaluate(
         settings.order_anneal_iterations,
         problem.registers,
     );
-    let excess = peak.saturating_sub(problem.registers) as f64;
+    let excess = peak.saturating_sub(problem.registers).min(1_000_000) as f64;
     (
         peak,
         nodes.len() as f64 + settings.register_penalty * excess,
@@ -679,6 +683,21 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
     }
     if debug {
+        let stats = crate::pool::take_stats();
+        eprintln!(
+            "{} repair: {} builds, one-step {} | two-step {}/{} in {:.2}s | three-step {}/{} in {:.2}s | decompose {} scans {:.2}s",
+            task.id,
+            stats.builds,
+            stats.one_step_hits,
+            stats.two_step_hits,
+            stats.two_step_calls,
+            stats.two_step_seconds,
+            stats.three_step_hits,
+            stats.three_step_calls,
+            stats.three_step_seconds,
+            stats.decompose_calls,
+            stats.decompose_scan_seconds,
+        );
         eprintln!(
             "{} end: current {} nodes, peak {current_peak}, best {best_length}, iterations {iterations} ({scheduled} scheduled)",
             task.id,
