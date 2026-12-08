@@ -8,6 +8,8 @@ remove-environment:
 re-install: remove-environment
 	$(MAKE) install
 
+# --with six: kaggle 2.2.5 imports six but does not declare it as a dependency.
+# Drop it once the Kaggle CLI (Kaggle/kaggle-api) lists six itself.
 download-competition-data:
 	if [ -z "$(KAGGLE_COMPETITION)" ]; then echo "KAGGLE_COMPETITION is unset" && exit 1; fi
 	mkdir -p data/$${KAGGLE_COMPETITION%%-*}
