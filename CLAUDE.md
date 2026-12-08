@@ -20,7 +20,7 @@ See the root `Makefile` for setup/install/download/publish targets. Ray cluster 
 - **`plotting/`** — Matplotlib wrappers: grid layouts (`create_axes_grid`), scatter, histograms, lines, heatmaps, timeseries.
 - **`gpu/`** — Device detection utilities (CUDA/CPU). Torch is an optional dependency—imported lazily via `imports.py`.
 - **`constants.py`** — Type aliases, default paths. Data path overridden by `KEGO_PATH_DATA` env var.
-- **`parallelize.py`** — Multiprocessing wrapper.
+- **`parallel.py`** — `parallel_map()`: order-preserving process-pool map with a tqdm progress bar.
 
 ### Workspace Structure
 
