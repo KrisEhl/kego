@@ -11,7 +11,7 @@ re-install: remove-environment
 download-competition-data:
 	if [ -z "$(KAGGLE_COMPETITION)" ]; then echo "KAGGLE_COMPETITION is unset" && exit 1; fi
 	mkdir -p data/$${KAGGLE_COMPETITION%%-*}
-	uv tool run kaggle competitions download -c ${KAGGLE_COMPETITION} -p data/$${KAGGLE_COMPETITION%%-*}/
+	uv tool run --with six kaggle competitions download -c ${KAGGLE_COMPETITION} -p data/$${KAGGLE_COMPETITION%%-*}/
 	unzip -o data/$${KAGGLE_COMPETITION%%-*}/${KAGGLE_COMPETITION}.zip -d data/$${KAGGLE_COMPETITION%%-*}/${KAGGLE_COMPETITION}
 	@if [ ! -d "competitions/${KAGGLE_COMPETITION}" ]; then \
 		echo "Scaffolding competitions/${KAGGLE_COMPETITION}..."; \
