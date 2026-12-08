@@ -77,7 +77,7 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.drop_probability = value.parse().expect("--drop-probability")
             }
             "--beam" => {
-                // Comma-separated width:alpha[:leaves_with_targets:leaves_with_recent];
+                // Comma-separated width:alpha[:leaves_with_targets:leaves_with_recent[:order]];
                 // "none" disables beam seeds.
                 arguments.settings.beams = if value == "none" {
                     Vec::new()
@@ -179,6 +179,18 @@ fn parse_beam(text: &str) -> beam::BeamSettings {
     }
     if let Some(leaves) = fields.get(3) {
         settings.leaves_with_recent = leaves.parse().expect("--beam leaves with recent");
+    }
+    if let Some(order) = fields.get(4) {
+        // a: ascending, d: descending, s<seed>: shuffled.
+        settings.order = match *order {
+            "a" => beam::TargetOrder::Ascending,
+            "d" => beam::TargetOrder::Descending,
+            shuffled => beam::TargetOrder::Shuffled(
+                shuffled[1..]
+                    .parse()
+                    .expect("--beam order: a, d or s<seed>"),
+            ),
+        };
     }
     settings
 }

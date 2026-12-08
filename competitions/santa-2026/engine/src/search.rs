@@ -102,18 +102,21 @@ impl Default for Settings {
                     alpha: 0.18,
                     leaves_with_targets: 72,
                     leaves_with_recent: 96,
+                    ..BeamSettings::default()
                 },
                 BeamSettings {
                     width: 100,
                     alpha: 0.18,
                     leaves_with_targets: 52,
                     leaves_with_recent: 56,
+                    ..BeamSettings::default()
                 },
                 BeamSettings {
                     width: 100,
                     alpha: 0.25,
                     leaves_with_targets: 64,
                     leaves_with_recent: 80,
+                    ..BeamSettings::default()
                 },
             ],
         }

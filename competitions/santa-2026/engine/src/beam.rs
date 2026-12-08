@@ -11,6 +11,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::arithmetic::{Definition, Operator, Value, apply};
+use crate::random::Random;
 
 /// Tunables of one beam construction.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +24,16 @@ pub struct BeamSettings {
     pub leaves_with_targets: usize,
     /// Leaf budget after adding the most recently built values.
     pub leaves_with_recent: usize,
+    /// Order in which targets are built (each can reuse the ones built before it).
+    pub order: TargetOrder,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TargetOrder {
+    Ascending,
+    Descending,
+    /// Shuffled with this seed.
+    Shuffled(u64),
 }
 
 impl Default for BeamSettings {
@@ -32,6 +43,7 @@ impl Default for BeamSettings {
             alpha: 0.18,
             leaves_with_targets: 52,
             leaves_with_recent: 56,
+            order: TargetOrder::Ascending,
         }
     }
 }
@@ -513,9 +525,20 @@ pub fn construct(
         palette.push(odd);
     }
 
+    let mut ordered: Vec<Value> = targets.to_vec();
+    match settings.order {
+        TargetOrder::Ascending => ordered.sort_unstable(),
+        TargetOrder::Descending => ordered.sort_unstable_by(|a, b| b.cmp(a)),
+        TargetOrder::Shuffled(seed) => {
+            let mut random = Random::new(seed);
+            for index in (1..ordered.len()).rev() {
+                ordered.swap(index, random.below(index + 1));
+            }
+        }
+    }
     let mut dictionary = Dictionary::new(value_limit);
     let mut done: Vec<Value> = Vec::new();
-    for &target in targets {
+    for &target in &ordered {
         if !builder.known.contains(&target) {
             let mut leaves: Vec<Value> = Vec::new();
             let mut seen: FxHashSet<Value> = FxHashSet::default();
