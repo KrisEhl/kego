@@ -129,6 +129,14 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.walk_up_start = start.parse().expect("--walk-up start");
                 arguments.settings.walk_up_end = end.parse().expect("--walk-up end");
             }
+            "--walk-register-patience" => {
+                arguments.settings.walk_register_patience =
+                    value.parse().expect("--walk-register-patience")
+            }
+            "--walk-adaptive" => {
+                arguments.settings.walk_adaptive =
+                    value.parse().expect("--walk-adaptive true|false")
+            }
             "--walk-greedy-prune" => {
                 arguments.settings.walk_greedy_prune = value.parse().expect("--walk-greedy-prune")
             }

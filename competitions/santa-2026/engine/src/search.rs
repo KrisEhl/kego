@@ -84,6 +84,12 @@ pub struct Settings {
     pub walk_slack: usize,
     /// Remove every value a swap makes unnecessary (instead of one per swap).
     pub walk_greedy_prune: bool,
+    /// Adapt the time shares of GPU rebuilds, CPU rebuilds and swaps to their recent reward
+    /// (`MoveMix`) instead of keeping `gpu_share` and `walk_rebuild_share` fixed.
+    pub walk_adaptive: bool,
+    /// Failed register checks in a row the walk may pass through before it goes back to its last
+    /// set that fit (0: go back at the first). Overflow is then a cost paid for a while, not a wall.
+    pub walk_register_patience: u32,
     /// Share of the walk's time spent in rebuild moves.
     pub walk_rebuild_share: f64,
     /// Probability that a rebuild without a one- or two-value answer tries three or four values.
@@ -176,6 +182,8 @@ impl Default for Settings {
             walk_up_end: 0.0005,
             walk_slack: 50,
             walk_greedy_prune: false,
+            walk_adaptive: false,
+            walk_register_patience: 0,
             walk_rebuild_share: 0.2,
             walk_deep_probability: 0.4,
             walk_register_check_size: 60,
@@ -1096,6 +1104,7 @@ pub(crate) fn triple_walk(
     };
     let mut register_checks = 0u64;
     let mut register_backtracks = 0u64;
+    let mut failed_in_a_row = 0u32;
     let mut changes_since_check = 0u64;
     let mut check_interval = settings.walk_register_check_every;
     if std::env::var_os("ELF_DEBUG").is_some() {
@@ -1128,6 +1137,11 @@ pub(crate) fn triple_walk(
     let mut gpu_requests = 0u64;
     let mut gpu_moves = 0u64;
     let mut gpu_savings = 0u64;
+    let mut mix = MoveMix::new(
+        settings.gpu_share,
+        settings.walk_rebuild_share,
+        settings.gpu_socket.is_some(),
+    );
     loop {
         if iterations & 63 == 0 {
             let elapsed = started.elapsed().as_secs_f64();
@@ -1146,6 +1160,9 @@ pub(crate) fn triple_walk(
             }
         }
         iterations += 1;
+        if settings.walk_adaptive && iterations & 255 == 0 {
+            mix.update();
+        }
         if check_registers && changes_since_check >= check_interval {
             changes_since_check = 0;
             register_checks += 1;
@@ -1174,12 +1191,17 @@ pub(crate) fn triple_walk(
                 (peak <= problem.registers).then(|| order_positions(&nodes, &order))
             });
             if let Some(fitted_positions) = fitted {
+                failed_in_a_row = 0;
                 feasible_values = set.member_values();
                 positions = fitted_positions;
                 if settings.walk_register_check_min > 0 {
                     check_interval = (check_interval * 2).min(settings.walk_register_check_every);
                 }
+            } else if failed_in_a_row < settings.walk_register_patience {
+                // Keep walking through the overflow for a while; best programs still must fit.
+                failed_in_a_row += 1;
             } else {
+                failed_in_a_row = 0;
                 register_backtracks += 1;
                 if settings.walk_register_check_min > 0 {
                     check_interval = (check_interval / 2).max(settings.walk_register_check_min);
@@ -1189,9 +1211,15 @@ pub(crate) fn triple_walk(
             }
         }
         if let Some(socket) = &settings.gpu_socket {
-            if gpu_seconds < settings.gpu_share * started.elapsed().as_secs_f64() {
+            let gpu_due = if settings.walk_adaptive {
+                mix.due(0)
+            } else {
+                gpu_seconds < settings.gpu_share * started.elapsed().as_secs_f64()
+            };
+            if gpu_due {
                 let move_started = Instant::now();
                 let before = set.cost();
+                let best_before = best_cost;
                 gpu_requests += 1;
                 if gpu_rebuild_move(
                     &mut set,
@@ -1222,13 +1250,25 @@ pub(crate) fn triple_walk(
                     &mut failed_cost,
                     &positions,
                 );
+                mix.record(
+                    0,
+                    move_started.elapsed().as_secs_f64(),
+                    before.saturating_sub(set.cost()),
+                    best_before.saturating_sub(best_cost),
+                );
                 continue;
             }
         }
-        if settings.walk_rebuild_share > 0.0
-            && rebuild_seconds < settings.walk_rebuild_share * started.elapsed().as_secs_f64()
-        {
+        let rebuild_due = if settings.walk_adaptive {
+            mix.due(1)
+        } else {
+            settings.walk_rebuild_share > 0.0
+                && rebuild_seconds < settings.walk_rebuild_share * started.elapsed().as_secs_f64()
+        };
+        if rebuild_due {
             let rebuild_started = Instant::now();
+            let before = set.cost();
+            let best_before = best_cost;
             let may_grow = set.cost() < best_cost + settings.walk_slack
                 && random.unit() < up_probability.sqrt();
             if walk_rebuild(
@@ -1242,7 +1282,8 @@ pub(crate) fn triple_walk(
                 rebuilds += 1;
                 changes_since_check += 1;
             }
-            rebuild_seconds += rebuild_started.elapsed().as_secs_f64();
+            let rebuild_elapsed = rebuild_started.elapsed().as_secs_f64();
+            rebuild_seconds += rebuild_elapsed;
             walk_check_best(
                 task,
                 problem,
@@ -1255,6 +1296,12 @@ pub(crate) fn triple_walk(
                 &mut register_failures,
                 &mut failed_cost,
                 &positions,
+            );
+            mix.record(
+                1,
+                rebuild_elapsed,
+                before.saturating_sub(set.cost()),
+                best_before.saturating_sub(best_cost),
             );
             continue;
         }
@@ -1271,6 +1318,8 @@ pub(crate) fn triple_walk(
             continue;
         }
         proposals += 1;
+        let swap_before = set.cost();
+        let swap_best_before = best_cost;
         set.relation_partners(&mut partners);
         set.add(w);
         removal.clear();
@@ -1350,8 +1399,21 @@ pub(crate) fn triple_walk(
             &mut failed_cost,
             &positions,
         );
+        // Swap time is the segment's remainder (see `MoveMix::update`); only the reward is recorded.
+        mix.record(
+            2,
+            0.0,
+            swap_before.saturating_sub(set.cost()),
+            swap_best_before.saturating_sub(best_cost),
+        );
     }
     if std::env::var_os("ELF_DEBUG").is_some() {
+        if settings.walk_adaptive {
+            eprintln!(
+                "{} move shares at the end: gpu {:.2} rebuild {:.2} swap {:.2}",
+                task.id, mix.shares[0], mix.shares[1], mix.shares[2]
+            );
+        }
         eprintln!(
             "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}",
             task.id,
@@ -1370,6 +1432,84 @@ pub(crate) fn triple_walk(
         }
     }
     (best_nodes, iterations)
+}
+
+/// Adaptive time shares for the walk's move kinds: 0 GPU rebuild, 1 CPU rebuild, 2 swap. Each
+/// second, every share moves toward its kind's reward per second in that second (instructions
+/// taken off the current set, plus a bonus for each instruction off the best), with a floor so no
+/// kind starves and the walk notices when one starts paying again.
+struct MoveMix {
+    shares: [f64; 3],
+    weights: [f64; 3],
+    seconds: [f64; 3],
+    reward: [f64; 3],
+    enabled: [bool; 3],
+    segment: Instant,
+}
+
+const MIX_FLOOR: f64 = 0.08;
+const MIX_BEST_BONUS: f64 = 20.0;
+
+impl MoveMix {
+    fn new(gpu: f64, rebuild: f64, has_gpu: bool) -> MoveMix {
+        let gpu = if has_gpu { gpu } else { 0.0 };
+        let shares = [gpu, rebuild, (1.0 - gpu - rebuild).max(MIX_FLOOR)];
+        MoveMix {
+            shares,
+            weights: shares,
+            seconds: [0.0; 3],
+            reward: [0.0; 3],
+            enabled: [has_gpu, rebuild > 0.0, true],
+            segment: Instant::now(),
+        }
+    }
+
+    /// Whether move kind `kind` is behind its share of this segment's time.
+    fn due(&self, kind: usize) -> bool {
+        self.enabled[kind]
+            && self.seconds[kind] < self.shares[kind] * self.segment.elapsed().as_secs_f64()
+    }
+
+    fn record(&mut self, kind: usize, seconds: f64, cost_drop: usize, best_drop: usize) {
+        self.seconds[kind] += seconds;
+        self.reward[kind] += cost_drop as f64 + MIX_BEST_BONUS * best_drop as f64;
+    }
+
+    fn update(&mut self) {
+        let elapsed = self.segment.elapsed().as_secs_f64();
+        if elapsed < 1.0 {
+            return;
+        }
+        // Swaps are what is left over; their time is the rest of the segment.
+        self.seconds[2] = (elapsed - self.seconds[0] - self.seconds[1]).max(1e-3);
+        let mut rates = [0.0; 3];
+        for kind in 0..3 {
+            if self.enabled[kind] {
+                rates[kind] = self.reward[kind] / self.seconds[kind].max(1e-3);
+            }
+        }
+        let total: f64 = rates.iter().sum();
+        if total > 0.0 {
+            for kind in 0..3 {
+                self.weights[kind] = 0.8 * self.weights[kind] + 0.2 * rates[kind] / total;
+            }
+        }
+        let active = self.enabled.iter().filter(|&&enabled| enabled).count() as f64;
+        let weight_total: f64 = (0..3)
+            .filter(|&kind| self.enabled[kind])
+            .map(|kind| self.weights[kind])
+            .sum();
+        for kind in 0..3 {
+            self.shares[kind] = if self.enabled[kind] {
+                MIX_FLOOR + (1.0 - active * MIX_FLOOR) * self.weights[kind] / weight_total.max(1e-9)
+            } else {
+                0.0
+            };
+        }
+        self.seconds = [0.0; 3];
+        self.reward = [0.0; 3];
+        self.segment = Instant::now();
+    }
 }
 
 /// One GPU lateral-rebuild move: pick a value X whose exclusive support is large, ask the service
@@ -1413,7 +1553,10 @@ fn gpu_rebuild_move(
                 {
                     continue;
                 }
-                if readers[&operand].iter().all(|reader| support.contains(reader)) {
+                if readers[&operand]
+                    .iter()
+                    .all(|reader| support.contains(reader))
+                {
                     support.insert(operand);
                     stack.push(operand);
                 }
@@ -1480,8 +1623,7 @@ fn gpu_rebuild_move(
         }
     }
     let cost = set.cost();
-    if cost <= before
-        || (cost < best_cost + settings.walk_slack && random.unit() < up_probability)
+    if cost <= before || (cost < best_cost + settings.walk_slack && random.unit() < up_probability)
     {
         return true;
     }
