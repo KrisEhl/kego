@@ -136,6 +136,7 @@ fn parse_arguments() -> Arguments {
             "--rematerialize" => {
                 arguments.settings.rematerialize = value.parse().expect("--rematerialize")
             }
+            "--walk-pick" => arguments.settings.walk_pick = value.parse().expect("--walk-pick"),
             "--walk-adaptive" => {
                 arguments.settings.walk_adaptive =
                     value.parse().expect("--walk-adaptive true|false")

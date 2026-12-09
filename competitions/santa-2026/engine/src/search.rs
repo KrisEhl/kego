@@ -91,6 +91,9 @@ pub struct Settings {
     /// Adapt the time shares of GPU rebuilds, CPU rebuilds and swaps to their recent reward
     /// (`MoveMix`) instead of keeping `gpu_share` and `walk_rebuild_share` fixed.
     pub walk_adaptive: bool,
+    /// Candidates sampled per swap proposal; the one in the most triples with the set is taken (1:
+    /// the first, as before).
+    pub walk_pick: usize,
     /// Values `emit` may recompute when a set does not fit the registers (`Problem::rematerialize`).
     pub rematerialize: usize,
     /// Failed register checks in a row the walk may pass through before it goes back to its last
@@ -191,6 +194,7 @@ impl Default for Settings {
             walk_slack: 50,
             walk_greedy_prune: false,
             walk_adaptive: false,
+            walk_pick: 1,
             rematerialize: 0,
             walk_register_patience: 0,
             walk_rebuild_share: 0.2,
@@ -1322,14 +1326,40 @@ pub(crate) fn triple_walk(
         if count == 0 {
             break;
         }
-        let w = set.candidate(random.below(count));
-        if w == 1 || set.contains(w) {
-            continue;
-        }
-        set.enumerate(w);
-        if set.relations.len() < 2 || !set.relations_derive() {
-            continue;
-        }
+        let w = if settings.walk_pick > 1 {
+            // Hcub-style: of several candidates, take the one in the most triples with the set,
+            // the one most likely to let several values go at once.
+            let mut chosen: Option<(Value, usize)> = None;
+            for _ in 0..settings.walk_pick {
+                let candidate = set.candidate(random.below(count));
+                if candidate == 1 || set.contains(candidate) {
+                    continue;
+                }
+                set.enumerate(candidate);
+                let relations = set.relations.len();
+                if relations >= 2
+                    && chosen.is_none_or(|(_, most)| relations > most)
+                    && set.relations_derive()
+                {
+                    chosen = Some((candidate, relations));
+                }
+            }
+            let Some((w, _)) = chosen else {
+                continue;
+            };
+            set.enumerate(w);
+            w
+        } else {
+            let w = set.candidate(random.below(count));
+            if w == 1 || set.contains(w) {
+                continue;
+            }
+            set.enumerate(w);
+            if set.relations.len() < 2 || !set.relations_derive() {
+                continue;
+            }
+            w
+        };
         proposals += 1;
         let swap_before = set.cost();
         let swap_best_before = best_cost;
