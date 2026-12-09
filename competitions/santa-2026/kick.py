@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -333,6 +335,10 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
     parser.add_argument("--chunks", type=int, default=4, help="kick the next chunk while the engine walks one")
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent kicks per GPU")
+    parser.add_argument("--variants", type=int, default=1, help="kicked versions per program; the shortest is walked")
+    parser.add_argument(
+        "--gpu-walk-share", type=float, default=0.0, help="share of the walk spent on GPU rebuild moves (0: none)"
+    )
     arguments = parser.parse_args()
 
     build_engine()
@@ -362,8 +368,11 @@ def main() -> None:
         index, puzzle = index_and_puzzle
         rebuilder = LateralRebuilder(devices[index % len(devices)])
         generator = random.Random(arguments.seed * 1_000_003 + index)
-        graph = ValueGraph.from_program(puzzle, best[puzzle.puzzle_id]["program"])
-        graph, saved, kicked = kick(graph, rebuilder, arguments.kicks, arguments.min_support, generator)
+        variants = []
+        for _ in range(arguments.variants):
+            graph = ValueGraph.from_program(puzzle, best[puzzle.puzzle_id]["program"])
+            variants.append(kick(graph, rebuilder, arguments.kicks, arguments.min_support, generator))
+        graph, saved, kicked = min(variants, key=lambda variant: len(variant[0].definitions))
         return puzzle, graph.wide_program(), saved, kicked
 
     def launch(kicked_programs: list, chunk: int) -> tuple[subprocess.Popen, Path]:
@@ -377,6 +386,8 @@ def main() -> None:
         command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
         command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed)]
         command += ["--threads", str(arguments.threads), "--walk-from-seed", "true"]
+        if server is not None:
+            command += ["--gpu-socket", str(path_socket), "--gpu-share", str(arguments.gpu_walk_share)]
         return subprocess.Popen(command), path_results
 
     def finish(engine: subprocess.Popen, path_results: Path) -> tuple[int, int]:
@@ -393,6 +404,19 @@ def main() -> None:
                     print(f"rejected {result['id']}: {error}")
         return kept, rejected
 
+    server = None
+    path_socket = Path(f"/tmp/kego-rebuild-{os.getpid()}.sock")
+    if arguments.gpu_walk_share > 0:
+        server_command = [
+            sys.executable,
+            str(Path(__file__).parent / "rebuild_server.py"),
+            "--socket",
+            str(path_socket),
+        ]
+        server_command += ["--workers-per-device", str(arguments.workers_per_device)]
+        server = subprocess.Popen(server_command)
+        while not path_socket.exists():
+            time.sleep(0.2)
     chunk_size = -(-len(selected) // max(1, arguments.chunks))
     chunks = [list(enumerate(selected))[start : start + chunk_size] for start in range(0, len(selected), chunk_size)]
     running = None
@@ -415,6 +439,10 @@ def main() -> None:
     if running is not None:
         chunk_kept, chunk_rejected = finish(*running)
         kept, rejected = kept + chunk_kept, rejected + chunk_rejected
+    if server is not None:
+        server.terminate()
+        server.wait()
+        path_socket.unlink(missing_ok=True)
     save(best, puzzles, "scored")
     print(f"kick round: kept {kept}, rejected {rejected}; new best {total_score(best)}", flush=True)
 

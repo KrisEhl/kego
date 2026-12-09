@@ -8,6 +8,7 @@
 mod arithmetic;
 mod beam;
 mod closure;
+mod gpu;
 mod pool;
 mod puzzle;
 mod random;
@@ -61,6 +62,8 @@ fn parse_arguments() -> Arguments {
             "--threads" => arguments.threads = value.parse().expect("--threads"),
             "--size-exponent" => arguments.size_exponent = value.parse().expect("--size-exponent"),
             "--emit-final" => arguments.settings.emit_final = value.parse().expect("--emit-final"),
+            "--gpu-socket" => arguments.settings.gpu_socket = Some(value),
+            "--gpu-share" => arguments.settings.gpu_share = value.parse().expect("--gpu-share"),
             "--walk-from-seed" => {
                 arguments.settings.walk_from_seed = value.parse().expect("--walk-from-seed")
             }

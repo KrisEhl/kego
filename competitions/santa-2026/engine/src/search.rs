@@ -14,6 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::arithmetic::{Definition, Value, find_definition, partner_candidates};
 use crate::beam::{self, BeamSettings};
 use crate::closure::ClosurePool;
+use crate::gpu;
 use crate::pool::{Pool, RepairSettings, Repairer};
 use crate::puzzle::{Instruction, Task, replay, replay_with_registers};
 use crate::random::Random;
@@ -101,6 +102,12 @@ pub struct Settings {
     pub walk_from_seed: bool,
     /// Also return the walk's final state (near-best, for recombination) as `Outcome::final_program`.
     pub emit_final: bool,
+    /// Unix socket of the GPU lateral-rebuild service; the walk then spends `gpu_share` of its
+    /// time on rebuild moves through it.
+    pub gpu_socket: Option<String>,
+    pub gpu_share: f64,
+    /// Smallest exclusive support (instructions only that value needs) worth rebuilding.
+    pub gpu_min_support: usize,
     /// When set, every swap on a register-checked program is undone if the program its derivations
     /// give in the last fitting order needs more than `registers + margin` registers.
     pub walk_register_gate: Option<usize>,
@@ -177,6 +184,9 @@ impl Default for Settings {
             seeds_with_input: false,
             walk_from_seed: false,
             emit_final: false,
+            gpu_socket: None,
+            gpu_share: 0.3,
+            gpu_min_support: 4,
             walk_register_gate: None,
             window_share: 0.0,
             window_size: (30, 50),
@@ -1114,6 +1124,10 @@ pub(crate) fn triple_walk(
     let mut failed_cost = usize::MAX;
     let mut gate_checks = 0u64;
     let mut gate_rejections = 0u64;
+    let mut gpu_seconds = 0.0;
+    let mut gpu_requests = 0u64;
+    let mut gpu_moves = 0u64;
+    let mut gpu_savings = 0u64;
     loop {
         if iterations & 63 == 0 {
             let elapsed = started.elapsed().as_secs_f64();
@@ -1172,6 +1186,43 @@ pub(crate) fn triple_walk(
                 }
                 set = load(&feasible_values);
                 failed_cost = usize::MAX;
+            }
+        }
+        if let Some(socket) = &settings.gpu_socket {
+            if gpu_seconds < settings.gpu_share * started.elapsed().as_secs_f64() {
+                let move_started = Instant::now();
+                let before = set.cost();
+                gpu_requests += 1;
+                if gpu_rebuild_move(
+                    &mut set,
+                    problem,
+                    settings,
+                    socket,
+                    &positions,
+                    random,
+                    best_cost,
+                    up_probability,
+                    &load,
+                ) {
+                    gpu_moves += 1;
+                    gpu_savings += before.saturating_sub(set.cost()) as u64;
+                    changes_since_check += 1;
+                }
+                gpu_seconds += move_started.elapsed().as_secs_f64();
+                walk_check_best(
+                    task,
+                    problem,
+                    &mut set,
+                    random,
+                    &mut best_cost,
+                    &mut best_nodes,
+                    best_length,
+                    best_program,
+                    &mut register_failures,
+                    &mut failed_cost,
+                    &positions,
+                );
+                continue;
             }
         }
         if settings.walk_rebuild_share > 0.0
@@ -1311,8 +1362,131 @@ pub(crate) fn triple_walk(
             set.members_total as f64 / set.incremental_closures.max(1) as f64,
             set.quick_rejections
         );
+        if settings.gpu_socket.is_some() {
+            eprintln!(
+                "{} gpu rebuilds: {gpu_moves} of {gpu_requests} applied, {gpu_savings} saved, {gpu_seconds:.1}s",
+                task.id
+            );
+        }
     }
     (best_nodes, iterations)
+}
+
+/// One GPU lateral-rebuild move: pick a value X whose exclusive support is large, ask the service
+/// for `X = A op B` from the values that stay (X's support and everything computed from X
+/// excluded), add the new values and prune what is no longer needed. Kept when the set does not
+/// grow, or grows within the walk's slack with probability `up_probability`; otherwise undone.
+#[allow(clippy::too_many_arguments)]
+fn gpu_rebuild_move(
+    set: &mut TripleSet,
+    problem: &Problem,
+    settings: &Settings,
+    socket: &str,
+    positions: &FxHashMap<Value, f64>,
+    random: &mut Random,
+    best_cost: usize,
+    up_probability: f64,
+    load: &dyn Fn(&[Value]) -> TripleSet,
+) -> bool {
+    let Some(nodes) = guided_nodes(set, positions) else {
+        return false;
+    };
+    let definitions: FxHashMap<Value, (Value, Value)> = nodes
+        .iter()
+        .map(|&(value, definition)| (value, (definition.left, definition.right)))
+        .collect();
+    let mut readers: FxHashMap<Value, Vec<Value>> = FxHashMap::default();
+    for (&value, &(left, right)) in &definitions {
+        readers.entry(left).or_default().push(value);
+        readers.entry(right).or_default().push(value);
+    }
+    let support_of = |x: Value| -> FxHashSet<Value> {
+        let mut support: FxHashSet<Value> = [x].into_iter().collect();
+        let mut stack = vec![x];
+        while let Some(value) = stack.pop() {
+            let (left, right) = definitions[&value];
+            for operand in [left, right] {
+                if support.contains(&operand)
+                    || problem.start_set.contains(&operand)
+                    || problem.target_set.contains(&operand)
+                    || !definitions.contains_key(&operand)
+                {
+                    continue;
+                }
+                if readers[&operand].iter().all(|reader| support.contains(reader)) {
+                    support.insert(operand);
+                    stack.push(operand);
+                }
+            }
+        }
+        support
+    };
+    // A few random tries for a value with enough support.
+    let mut chosen = None;
+    for _ in 0..16 {
+        let (x, _) = nodes[random.below(nodes.len())];
+        let support = support_of(x);
+        if support.len() >= settings.gpu_min_support {
+            chosen = Some((x, support));
+            break;
+        }
+    }
+    let Some((x, support)) = chosen else {
+        return false;
+    };
+    let mut downstream: FxHashSet<Value> = FxHashSet::default();
+    let mut stack = vec![x];
+    while let Some(value) = stack.pop() {
+        for &reader in readers.get(&value).map(Vec::as_slice).unwrap_or(&[]) {
+            if downstream.insert(reader) {
+                stack.push(reader);
+            }
+        }
+    }
+    let available: Vec<Value> = problem
+        .starting_values
+        .iter()
+        .copied()
+        .chain(nodes.iter().map(|&(value, _)| value))
+        .filter(|value| !support.contains(value) && !downstream.contains(value))
+        .collect();
+    let Some((_, added)) = gpu::rebuild(
+        socket,
+        &available,
+        x,
+        support.len(),
+        problem.value_limit,
+        random.next_u64(),
+    ) else {
+        return false;
+    };
+    let before = set.cost();
+    let snapshot = set.member_values();
+    for &value in &added {
+        if !set.contains(value) {
+            set.enumerate(value);
+            set.add(value);
+        }
+    }
+    let mut members = set.member_values();
+    for index in (1..members.len()).rev() {
+        members.swap(index, random.below(index + 1));
+    }
+    // X's old support first, then anything else the new values made redundant.
+    members.sort_by_key(|value| !support.contains(value) || *value == x);
+    for value in members {
+        if set.contains(value) && set.removable(value) && set.closure_without(value) {
+            set.remove(value);
+        }
+    }
+    let cost = set.cost();
+    if cost <= before
+        || (cost < best_cost + settings.walk_slack && random.unit() < up_probability)
+    {
+        return true;
+    }
+    *set = load(&snapshot);
+    false
 }
 
 /// Record the set if it is shorter than the best so far and fits the registers.
