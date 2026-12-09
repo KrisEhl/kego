@@ -219,9 +219,63 @@ const SEARCHES = [
    "R19",
    "R21"
   ]
+ },
+ {
+  "what": "strategic oscillation infeasible region local search penalty",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "Only penalty-method papers (augmented Lagrangian, threshold-raised penalties); none on Glover's strategic oscillation itself. Lesson: a penalty that rises over time beats a fixed one.",
+  "led": [
+   "R24"
+  ]
+ },
+ {
+  "what": "pebbling game minimum registers straight-line program rematerialization",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "Pebbling theory (register need of a DAG is NP-hard without recomputation); reversible and quantum pebbling. Nothing directly usable.",
+  "led": [
+   "R23"
+  ]
+ },
+ {
+  "what": "optimal rematerialization integer programming register allocation",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "Checkmate (1910.02653): rematerialization as a MILP under a memory budget, LP rounding within 1.06× of optimal on graphs of thousands of nodes.",
+  "led": [
+   "R30"
+  ]
+ },
+ {
+  "what": "vectorial addition chains multi-exponentiation shortest addition sequence",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "ILP model of addition sequences (2306.15002); Cross Window addition-sequence heuristic (2207.13276). Exact models stay small, as in R27.",
+  "led": [
+   "R27"
+  ]
+ },
+ {
+  "what": "equality saturation e-graph superoptimization straight-line arithmetic",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "egg (2004.03082), Tensat (2101.01332), Denali (e-graph + SAT on straight-line code). An e-graph of all ways to compute our values is the R05 database again, which found no gain.",
+  "led": [
+   "R05"
+  ]
+ },
+ {
+  "what": "ejection chains local search large neighborhood",
+  "where": "alphaXiv / arXiv",
+  "date": "9 Dec",
+  "found": "Ejection chains (the Lin-Kernighan idea): a chain of moves, each repairing what the previous broke, judged only at its end. Used in berth allocation (2302.02356) and bin packing (1705.08495).",
+  "led": [
+   "R29"
+  ]
  }
 ];
-const NEXT_QUERIES = ["strategic oscillation infeasible region local search", "adaptive large neighbourhood search operator weight update", "pebbling game minimum registers straight-line program", "optimal rematerialization integer programming register allocation", "vectorial addition chains multi-exponentiation", "equality saturation e-graph superoptimization", "ejection chains local search"];
+const NEXT_QUERIES = ["adaptive large neighbourhood search operator weight update", "strategic oscillation Glover tabu search", "register allocation pebbling NP-hard exact small DAG", "Lin-Kernighan variable depth search set problems", "Checkmate rematerialization LP rounding"];
 const ENTRIES = [
   {id: "R01", keywords: ["addition sequence", "addition chain heuristic", "Bos-Coster", "vectorial addition chain"], title: "Beam-search seeds built from dictionaries of useful values", area: "Construction", status: "worked",
    refs: [["Bos & Coster style addition-sequence heuristics (addchain)", "https://github.com/bonedaddy/addchain"]],
@@ -295,6 +349,12 @@ const ENTRIES = [
   {id: "R28", keywords: ["integer complexity", "addition chain lower bound", "adder depth bound"], title: "Per-puzzle lower bounds to spend compute where headroom is", area: "Scheduling", status: "failed",
    refs: [["Improved algorithms for integer complexity", "https://www.alphaxiv.org/abs/2308.10301"], ["Public notebook: HYPERWALK (48-register counting floor)", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
    result: "Trivial bound (one instruction per target not given at the start): 26,898 in total against our 142,953. Only 5 puzzles sit at it (15 instructions, provably optimal), 10 more within 2; the median program is 4.5 times its bound.", why: "The bound is far too weak to tell which puzzles have headroom. Stronger bounds (integer complexity, adder-depth bounds from the MCM literature) assume small constants built from 1 with + and shifts; with large starting values, × and ÷ they do not carry over. Not worth more time; the 5 optimal puzzles can simply be skipped."},
+  {id: "R29", keywords: ["ejection chains", "Lin-Kernighan", "variable-depth search"], title: "Ejection-chain move: a chain of swaps judged only at its end", area: "Local search", status: "planned",
+   refs: [["Ejection chains in adaptive LNS for berth allocation", "https://www.alphaxiv.org/abs/2302.02356"], ["Exponential-size neighbourhoods via ejection chains (bin packing with conflicts)", "https://www.alphaxiv.org/abs/1705.08495"]],
+   result: "Not started.", why: "R27 showed no local slack is left: every small window is already optimal. A chain of 3 to 6 swaps, each repairing what the previous one broke and accepted only if the whole chain shortens the set, reaches changes that span more of the program without the walk having to accept the worse states in between."},
+  {id: "R30", keywords: ["Checkmate", "rematerialization MILP", "LP rounding"], title: "Rematerialization chosen by an LP, not greedily", area: "Registers", status: "planned",
+   refs: [["Checkmate: optimal tensor rematerialization", "https://www.alphaxiv.org/abs/1910.02653"]],
+   result: "Not started.", why: "Greedy recomputation (R23) cost 25 instructions on 0373. Checkmate's LP with rounding lands within 1.06× of optimal on graphs of thousands of nodes; on near-miss sets one or two registers short (like 0819 at 49), an optimal choice might cost one or two instructions."},
 ];
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
