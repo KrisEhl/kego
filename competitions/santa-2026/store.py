@@ -1,7 +1,9 @@
 """The best program found so far for every puzzle, shared by all solvers and the engine.
 
 Stored in ``outputs/best_<puzzle set>.json`` as ``{puzzle_id: {"solver": ..., "program": [...]}}``;
-the scored set is seeded from the sample submission. Every program is replayed by the validator
+the scored set is seeded from the sample submission. ``frontier`` holds the same puzzles as
+``scored`` in a separate store that may also take public programs (``seed_frontier.py``), so
+``scored`` keeps measuring our own search alone. Every program is replayed by the validator
 before it is saved, and the submission CSV is rewritten from the store.
 """
 
@@ -23,7 +25,7 @@ from puzzles import (
 )
 
 PATH_OUTPUTS = Path(__file__).parent / "outputs"
-PUZZLE_SETS = {"scored": PATH_PUZZLES, "practice": PATH_PRACTICE_PUZZLES}
+PUZZLE_SETS = {"scored": PATH_PUZZLES, "frontier": PATH_PUZZLES, "practice": PATH_PRACTICE_PUZZLES}
 
 BestPrograms = dict[str, dict]
 

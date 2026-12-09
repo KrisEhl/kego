@@ -160,34 +160,47 @@ class LateralRebuilder:
         base = self._tensor(available)
         one_step = torch.unique(self._combine(base, base, limit))
         self.base, self.one_step, self.limit = base, one_step, limit
-        two_step_parts = []
-        rows = max(1, (1 << 26) // max(1, 5 * one_step.numel()))
-        for start in range(0, base.numel(), rows):
-            two_step_parts.append(torch.unique(self._combine(base[start : start + rows], one_step, limit)))
-        two_step = torch.unique(torch.cat(two_step_parts)) if two_step_parts else one_step[:0]
-        values = torch.cat([base, one_step, two_step])
-        costs = torch.cat(
-            [
-                torch.zeros_like(base, dtype=torch.int8),
-                torch.ones_like(one_step, dtype=torch.int8),
-                torch.full_like(two_step, 2, dtype=torch.int8),
-            ]
-        )
+        # One sort over base, one-step and the raw two-step values (the stable sort keeps each value's
+        # cheapest copy first): cheaper than deduplicating the two-step chunks on their own first.
+        rows = max(1, (1 << 27) // max(1, 5 * one_step.numel()))
+        parts = [base, one_step] + [
+            self._combine(base[start : start + rows], one_step, limit) for start in range(0, base.numel(), rows)
+        ]
+        values = torch.cat(parts)
+        costs = torch.cat([torch.full_like(part, min(index, 2), dtype=torch.int8) for index, part in enumerate(parts)])
         values, order = torch.sort(values, stable=True)
         costs = costs[order]
         first = torch.ones_like(values, dtype=torch.bool)
-        first[1:] = values[1:] != values[:-1]  # stable sort keeps the cheapest copy first
+        first[1:] = values[1:] != values[:-1]
         return values[first], costs[first]
 
     def candidates(
-        self, target: int, values: torch.Tensor, costs: torch.Tensor, limit: int, max_cost: int, keep: int
+        self,
+        target: int,
+        values: torch.Tensor,
+        costs: torch.Tensor,
+        limit: int,
+        max_cost: int,
+        keep: int,
+        sample: int = 0,
     ) -> list[tuple[int, str, int, int]]:
         """Rebuilds ``(cost, op, left, right)`` of ``target`` with cost <= max_cost, cheapest first,
-        at most ``keep`` per cost level (a random sample)."""
+        at most ``keep`` per cost level (a random sample).
+
+        ``sample``: pair every value at most one step away, but only about this many random two-step
+        values, as the left operand A (0: all); B is still looked up in the whole set. A target's
+        five-instruction rebuilds usually come in many pairs, so the sample finds most of them."""
         found: dict[int, list[tuple[str, int, int]]] = {}
-        for start in range(0, values.numel(), JOIN_CHUNK):
-            a = values[start : start + JOIN_CHUNK]
-            cost_a = costs[start : start + JOIN_CHUNK].to(torch.int16)
+        left_values, left_costs = values, costs
+        far = torch.nonzero(costs == 2).flatten()
+        if sample and far.numel() > sample:
+            rows = torch.cat(
+                [torch.nonzero(costs <= 1).flatten(), far[torch.randperm(far.numel(), device=far.device)[:sample]]]
+            )
+            left_values, left_costs = values[rows], costs[rows]
+        for start in range(0, left_values.numel(), JOIN_CHUNK):
+            a = left_values[start : start + JOIN_CHUNK]
+            cost_a = left_costs[start : start + JOIN_CHUNK].to(torch.int16)
             safe_a = torch.where(a > 0, a, torch.ones_like(a))
             forms = (
                 # (operator, partner b, valid, (left, right) as "ab" or "ba")
@@ -229,16 +242,24 @@ class LateralRebuilder:
         ]
 
     def _definition_from(self, value: int, a: torch.Tensor, b: torch.Tensor) -> Definition | None:
-        """A definition ``value = x op y`` with x in ``a`` and y in the sorted tensor ``b``."""
-        for operator, partner, valid, swapped in self._partners(value, a):
-            partner = torch.where(valid, partner, torch.zeros_like(partner))
-            index = torch.searchsorted(b, partner).clamp(max=max(0, b.numel() - 1))
-            hit = torch.nonzero(valid & (b[index] == partner)).flatten()
-            if hit.numel():
-                row = int(hit[0])
-                left, right = int(a[row]), int(partner[row])
-                return (operator, right, left) if swapped else (operator, left, right)
-        return None
+        """A definition ``value = x op y`` with x in ``a`` and y in the sorted tensor ``b``.
+
+        All six operator forms are checked in one pass, so the GPU is waited on once."""
+        if b.numel() == 0:
+            return None
+        forms = self._partners(value, a)
+        partners = torch.stack(
+            [torch.where(valid, partner, torch.zeros_like(partner)) for _, partner, valid, _ in forms]
+        )
+        valid = torch.stack([valid for _, _, valid, _ in forms])
+        index = torch.searchsorted(b, partners.reshape(-1)).clamp(max=b.numel() - 1).reshape(partners.shape)
+        hits = torch.nonzero(valid & (b[index] == partners))
+        if hits.numel() == 0:
+            return None
+        form, row = (int(v) for v in hits[0].tolist())
+        operator, _, _, swapped = forms[form]
+        left, right = int(a[row]), int(partners[form, row])
+        return (operator, right, left) if swapped else (operator, left, right)
 
     def derive(self, value: int, available: set[int]) -> list[tuple[int, Definition]] | None:
         """New definitions (at most two) that make ``value`` available, from the last neighbourhood."""
@@ -338,7 +359,11 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
     parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
     parser.add_argument("--chunks", type=int, default=4, help="kick the next chunk while the engine walks one")
+    parser.add_argument("--store", choices=["scored", "frontier"], default="scored", help="which store to improve")
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent kicks per GPU")
+    parser.add_argument(
+        "--gpu-sample", type=int, default=0, help="two-step values per in-walk GPU request, about (0: all)"
+    )
     parser.add_argument("--variants", type=int, default=1, help="kicked versions per program; the shortest is walked")
     parser.add_argument(
         "--gpu-walk-share", type=float, default=0.3, help="share of the walk spent on GPU rebuild moves (0: none)"
@@ -346,7 +371,7 @@ def main() -> None:
     arguments = parser.parse_args()
 
     build_engine()
-    puzzles, best = load_set("scored")
+    puzzles, best = load_set(arguments.store)
     puzzles_by_id = {puzzle.puzzle_id: puzzle for puzzle in puzzles}
     selected = [
         puzzle
@@ -421,7 +446,12 @@ def main() -> None:
             "--socket",
             str(path_socket),
         ]
-        server_command += ["--workers-per-device", str(arguments.workers_per_device)]
+        server_command += [
+            "--workers-per-device",
+            str(arguments.workers_per_device),
+            "--sample",
+            str(arguments.gpu_sample),
+        ]
         server = subprocess.Popen(server_command)
         while not path_socket.exists():
             time.sleep(0.2)
@@ -451,7 +481,7 @@ def main() -> None:
         server.terminate()
         server.wait()
         path_socket.unlink(missing_ok=True)
-    save(best, puzzles, "scored")
+    save(best, puzzles, arguments.store)
     print(f"kick round: kept {kept}, rejected {rejected}; new best {total_score(best)}", flush=True)
 
 
