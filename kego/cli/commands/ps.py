@@ -266,12 +266,13 @@ def describe(process: Process, runs: list[Run]) -> str:
 
 
 def format_table(reports: list[MachineReport], split: dict[str, tuple[list[Run], list[Run]]]) -> list[str]:
+    """One line per reachable machine; machines that cannot be reached are skipped."""
+    reports = [report for report in reports if not report.error]
+    if not reports:
+        return ["No fleet machine reachable."]
     width = max(len(report.name) for report in reports)
     lines = [f"{'MACHINE':<{width}}  {'LOAD':>7}  {'GPUS':<20}  RUNNING"]
     for report in reports:
-        if report.error:
-            lines.append(f"{report.name:<{width}}  {'':>7}  {'':<20}  {report.error}")
-            continue
         load = f"{report.load:.0f}/{report.cores}"
         gpus = " ".join(f"{util}%" for util, _, _ in report.gpus) or "-"
         if report.gpus:

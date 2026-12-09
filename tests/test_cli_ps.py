@@ -67,7 +67,7 @@ def test_table_has_one_line_per_machine():
         "cores)",
     ]
     assert lines[2].endswith("bash /tmp/bench_queue.sh (6m, 0 cores)")
-    assert lines[3].split() == ["omarchyl", "offline"]
+    assert len(lines) == 3  # the offline machine is skipped
 
 
 def test_short_time():
