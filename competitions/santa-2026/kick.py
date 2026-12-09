@@ -156,6 +156,7 @@ class LateralRebuilder:
         """Sorted unique values within two steps of ``available`` and their cost (0, 1 or 2)."""
         base = self._tensor(available)
         one_step = torch.unique(self._combine(base, base, limit))
+        self.base, self.one_step, self.limit = base, one_step, limit
         two_step_parts = []
         rows = max(1, (1 << 26) // max(1, 5 * one_step.numel()))
         for start in range(0, base.numel(), rows):
@@ -211,45 +212,47 @@ class LateralRebuilder:
                     found.setdefault(level, []).extend((operator, left, right) for left, right in pairs)
         return [(level, *rebuild) for level in sorted(found) for rebuild in found[level]]
 
+    def _partners(self, value: int, a: torch.Tensor) -> list[tuple[str, torch.Tensor, torch.Tensor, bool]]:
+        """For each operator form, the partner b with ``value = a op b`` (``swapped``: ``b op a``)."""
+        limit = self.limit
+        safe_a = torch.where(a > 0, a, torch.ones_like(a))
+        return [
+            ("+", value - a, a < value, False),
+            ("-", a - value, a > value, False),
+            ("-", value + a, a <= limit - value, True),
+            ("*", torch.div(value, safe_a, rounding_mode="floor"), (a > 1) & (value % safe_a == 0), False),
+            ("/", torch.div(a, value, rounding_mode="floor"), (a > value) & (a % value == 0), False),
+            ("/", a * value, a <= limit // value, True),
+        ]
 
-def one_step_table(available: set[int], limit: int) -> dict[int, Definition]:
-    """Every value one instruction from ``available`` (not in it), with one definition."""
-    table: dict[int, Definition] = {}
-    ordered = sorted(available)
-    for left in ordered:
-        for right in ordered:
-            candidates = [("-", left - right)] if left > right else []
-            if left <= right:
-                candidates += [("+", left + right), ("*", left * right)]
-            if left % right == 0:
-                candidates.append(("/", left // right))
-            for operator, value in candidates:
-                if 0 < value <= limit and value not in available:
-                    table.setdefault(value, (operator, left, right))
-    return table
+    def _definition_from(self, value: int, a: torch.Tensor, b: torch.Tensor) -> Definition | None:
+        """A definition ``value = x op y`` with x in ``a`` and y in the sorted tensor ``b``."""
+        for operator, partner, valid, swapped in self._partners(value, a):
+            partner = torch.where(valid, partner, torch.zeros_like(partner))
+            index = torch.searchsorted(b, partner).clamp(max=max(0, b.numel() - 1))
+            hit = torch.nonzero(valid & (b[index] == partner)).flatten()
+            if hit.numel():
+                row = int(hit[0])
+                left, right = int(a[row]), int(partner[row])
+                return (operator, right, left) if swapped else (operator, left, right)
+        return None
 
-
-def derive(
-    value: int, available: set[int], one_step: dict[int, Definition], limit: int
-) -> list[tuple[int, Definition]] | None:
-    """New definitions (at most two) that make ``value`` available."""
-    if value in available:
-        return []
-    if value in one_step:
-        return [(value, one_step[value])]
-    for start in sorted(available):
-        for operator, left, right in (
-            ("+", start, value - start),
-            ("-", start, start - value),
-            ("-", value + start, start),
-            ("*", start, value // start if start > 1 and value % start == 0 else 0),
-            ("/", start, start // value if start % value == 0 else 0),
-            ("/", value * start, start),
-        ):
-            middle = right if left == start else left
-            if 0 < middle <= limit and middle in one_step:
-                return [(middle, one_step[middle]), (value, (operator, left, right))]
-    return None
+    def derive(self, value: int, available: set[int]) -> list[tuple[int, Definition]] | None:
+        """New definitions (at most two) that make ``value`` available, from the last neighbourhood."""
+        if value in available:
+            return []
+        definition = self._definition_from(value, self.base, self.base)
+        if definition is not None:
+            return [(value, definition)]
+        definition = self._definition_from(value, self.base, self.one_step)
+        if definition is None:
+            return None
+        operator, left, right = definition
+        middle = right if left in available else left
+        middle_definition = self._definition_from(middle, self.base, self.base)
+        if middle_definition is None:
+            return None
+        return [(middle, middle_definition), (value, definition)]
 
 
 def kick(
@@ -282,10 +285,9 @@ def kick(
                 continue
             best_cost = options[0][0]
             cheapest = [option for option in options if option[0] == best_cost]
-            one_step = one_step_table(available, limit)
             for cost, operator, left, right in generator.sample(cheapest, min(8, len(cheapest))):
-                new_left = derive(left, available, one_step, limit)
-                new_right = derive(right, available, one_step, limit)
+                new_left = rebuilder.derive(left, available)
+                new_right = rebuilder.derive(right, available)
                 if new_left is None or new_right is None:
                     continue
                 for removed in support:
@@ -330,6 +332,7 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
     parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
     parser.add_argument("--chunks", type=int, default=4, help="kick the next chunk while the engine walks one")
+    parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent kicks per GPU")
     arguments = parser.parse_args()
 
     build_engine()
@@ -394,7 +397,7 @@ def main() -> None:
     chunks = [list(enumerate(selected))[start : start + chunk_size] for start in range(0, len(selected), chunk_size)]
     running = None
     kept = rejected = 0
-    with ThreadPoolExecutor(len(devices)) as pool:
+    with ThreadPoolExecutor(len(devices) * arguments.workers_per_device) as pool:
         for chunk, members in enumerate(chunks):
             started = time.monotonic()
             kicked_programs = list(pool.map(kick_one, members))
