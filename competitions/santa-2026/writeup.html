@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Elf Calculator Write-up</title>
-<meta name="claude:search" content="An illustrated write-up of the Santa 2026 Elf Calculator puzzle: build target numbers from small starting values with as few add, subtract, multiply and divide steps as possible, using at most 48 registers. An animated calculator tape plays a toy program step by step, and an animated value graph shows how a ruin-and-recreate local search shortens programs. Explains the triple walk over sums and products, how most leaderboard teams merge a shared public frontier of programs, score progress and where the solver spends its time.">
+<meta name="claude:search" content="An illustrated write-up of the Santa 2026 Elf Calculator puzzle: build target numbers from small starting values with as few add, subtract, multiply and divide steps as possible, using at most 48 registers. An animated calculator tape plays a toy program step by step, and an animated value graph shows how a ruin-and-recreate local search shortens programs. Explains the triple walk over sums and products, GPU lateral rebuilds over a hundred million candidate values, how most leaderboard teams merge a shared public frontier of programs, score progress and where the solver spends its time.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -87,8 +87,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <header class="band top">
 <div class="wrap">
 <h1>Santa 2026: shorter elf programs by searching over value sets</h1>
-<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It builds seeds from scratch, shrinks them with a walk over the sums and products inside the set, then fits the result into the 48 registers. Kaggle scores our current submission at <b>146,790</b>.</p>
-<nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">Seeds and first search</a><a href="#walk">Triple walk</a><a href="#registers">Registers</a><a href="#frontier">The shared frontier</a><a href="#results">Results</a></nav>
+<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It builds seeds from scratch, shrinks them with a walk over the sums and products inside the set, then fits the result into the 48 registers. On long programs the walk also asks the GPUs to rebuild a value from about a hundred million candidates. Kaggle scores our current submission at <b>145,272</b>.</p>
+<nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">Seeds and first search</a><a href="#walk">Triple walk</a><a href="#registers">Registers</a><a href="#gpu">GPU rebuilds</a><a href="#frontier">The shared frontier</a><a href="#results">Results</a></nav>
 
 <section id="puzzle">
 <div class="calc">
@@ -162,6 +162,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <ul>
 <li><b>Swap.</b> Add a candidate, then drop one neighbour that the set no longer needs, checked by a closure test without it. One drop per swap keeps the walk moving. Dropping all removable neighbours at once froze it.</li>
 <li><b>Rebuild</b> (20% of the time). Pick a value, collect up to six values that exist only for it, and re-derive it with one or two new values from all pair results of what remains. A deep variant (40% of rebuilds) tries product near-misses <code>A × B ± R</code> and short chains with three or four new values.</li>
+<li><b>GPU rebuild</b> (30% of the time on programs of 150+ instructions). See below.</li>
 <li><b>Grow.</b> With a small probability that falls from 2% to 0.05% over the run, the walk accepts a longer set, up to 50 values over its best. Most large restructurings start with a set getting longer before it collapses.</li>
 </ul>
 </div>
@@ -196,7 +197,32 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </div>
 </section>
 
-<section class="band" id="frontier">
+<section class="band" id="gpu">
+<div class="wrap">
+<h2>GPU rebuilds: one value, a hundred million candidates</h2>
+<div class="cols">
+<div>
+<p>On long programs the walk stops finding moves. A <em>lateral rebuild</em> takes a value X out together with its exclusive support and writes it again as <code>X = A op B</code>, where A and B are each at most two instructions away from the values that stay. Everything computed from X is excluded from the candidates, so no cycle can form.</p>
+<p>Two steps from about 250 values already reach about a hundred million numbers. Most values up to about 10<sup>13</sup> are then the sum or difference of two of them, so most X can be rebuilt in at most five instructions. Finding the pair means joining that set with itself, too slow for the CPU inside a walk. On the GPU it is a sort and a binary search for each of six operator forms. It runs in PyTorch with no hand-written CUDA, checked against brute force in our tests.</p>
+<h3>Three ways to use it, measured</h3>
+<ul>
+<li><b>Only when it saves:</b> 1 instruction over 8 large puzzles. Values with six or more exclusive instructions are rare once targets are excluded.</li>
+<li><b>As kicks before a walk:</b> random equal-cost rebuilds, then a 60 s walk. 15 kicks saved 40 and 43 where a plain walk saved 26. After a few rounds the same setting gave 18 against 17.</li>
+<li><b>As a move inside the walk:</b> the Rust engine sends the request to a GPU service over a Unix socket. The new values are added, anything now redundant is pruned, and the walk's own acceptance rule decides. This roughly doubles what the walk saves.</li>
+</ul>
+<h3>Where it runs</h3>
+<p>Our <code>kego</code> fleet jobs run it on two machines: one with two RTX 3090s and 24 cores, one with an RTX 2080 Ti and 16. Each round pulls the best program per puzzle that any machine has published, walks every program of 150+ instructions, and publishes its store again. Every incoming program is replayed before it is kept, so machines never need to coordinate.</p>
+</div>
+<div>
+<h3>Saved on the same 64 long programs, 60 s walk each</h3>
+<div class="bars" id="gpuBars"></div>
+<p class="ref">One engine seed per arm on omarchyd, from our programs after several rounds of kicks. A repeat of the 30% arm saved 38 (36 above); repeats of other settings differed by up to about 10, so read gaps under 10 as noise.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="frontier">
 <div class="wrap cols">
 <div>
 <h2>How most of the leaderboard gets its programs: one shared frontier</h2>
@@ -214,20 +240,21 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <tr><td>Public frontier notebook</td><td class="num">125,012</td><td class="num">813</td></tr>
 <tr><td>Under 126,000</td><td class="num">126,000</td><td class="num">2,237</td></tr>
 <tr><td><b>Ours, built from scratch</b></td><td class="num"><b>146,790</b></td><td class="num"><b>3,620</b></td></tr>
+<tr><td><b>Ours, 9 Dec</b></td><td class="num"><b>145,272</b></td><td class="num">not re-counted</td></tr>
 </tbody></table></div>
-<p>Our rule is the opposite of merging. Every seed comes from our own builders, and no public program goes into the store. We read the public methods and run public engines only as a yardstick. A frontier gathers many weeks of many people's search, so we sit about 17% above it, and when we last measured, the gap was similar in every puzzle family. That gap is the measure of our engine, not of our compute.</p>
+<p>Our rule is the opposite of merging. Every seed comes from our own builders, and no public program goes into the store. We read the public methods and run public engines only as a yardstick. A frontier gathers many weeks of many people's search, so we sit about 16% above it, and when we last measured, the gap was similar in every puzzle family. That gap is the measure of our engine, not of our compute.</p>
 <p class="ref">Frontier history and the per-hour figures come from the public notebook “Santa 2026 | Triwalk Live Annealing”. The leaderboard counts come from the public leaderboard download.</p>
 </div>
 </div>
 </section>
 
-<section class="band alt" id="results">
+<section class="band" id="results">
 <div class="wrap">
 <h2>Each step of the pipeline has cut the total</h2>
 <div class="cols">
 <div>
 <div class="bars" id="scores"></div>
-<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Kaggle has scored the 210,309, 151,940 and 146,790 entries, and each matched our own replay exactly.</p>
+<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Kaggle has scored the 210,309, 151,940, 146,790 and 145,272 entries, and each matched our own replay exactly.</p>
 </div>
 <div>
 <h3>What the search moves bought</h3>
@@ -241,7 +268,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. The next steps are a cheaper and stronger register check for the largest programs, longer runs where the walk is still finding savings, and more passes.</p>
+<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. Moving the passes to a fleet machine and giving long programs more of each pass's time brought 146,790 down to 145,272. GPU kicks and then GPU moves inside the walk keep it falling. The walk's CPU time is now the limit, not the GPUs, so the next steps are more machines, and moving the remaining Python around each rebuild into the engine.</p>
 </div>
 </div>
 </div>
@@ -316,7 +343,8 @@ $("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
 
 const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
 $("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
-const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam",151940],["Triple walk, 2 passes",147937],["Register-aware walk (submitted)",146790,"key"],["Public frontier",125012,"pine"],["Leader",122442,"pine"],["Lower bound",26898,"pine"]];
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam",151940],["Triple walk, 2 passes",147937],["Register-aware walk",146790],["Fleet passes + GPU kicks (submitted)",145272,"key"],["Public frontier",125012,"pine"],["Leader",122442,"pine"],["Lower bound",26898,"pine"]];
+$("gpuBars").innerHTML=bars([["Plain walk",17],["15 kicks, then walk",18],["Kicks + GPU moves",17],["GPU moves, 50% of walk",32],["GPU moves, 30% of walk",36,"key"]],36,v=>v);
 $("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
 }
 </script>
