@@ -33,6 +33,8 @@ struct Arguments {
     seconds: f64,
     seed: u64,
     threads: usize,
+    /// Per-puzzle time grows as (program length)^exponent, keeping the total budget; 0 is uniform.
+    size_exponent: f64,
     settings: Settings,
 }
 
@@ -43,6 +45,7 @@ fn parse_arguments() -> Arguments {
         seconds: 1.0,
         seed: 1,
         threads: 0,
+        size_exponent: 0.0,
         settings: Settings::default(),
     };
     let raw: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +58,10 @@ fn parse_arguments() -> Arguments {
             "--seconds" => arguments.seconds = value.parse().expect("--seconds"),
             "--seed" => arguments.seed = value.parse().expect("--seed"),
             "--threads" => arguments.threads = value.parse().expect("--threads"),
+            "--size-exponent" => arguments.size_exponent = value.parse().expect("--size-exponent"),
+            "--all-seeds" => {
+                arguments.settings.seeds_with_input = value.parse().expect("--all-seeds")
+            }
             "--register-penalty" => {
                 arguments.settings.register_penalty = value.parse().expect("--register-penalty")
             }
@@ -124,13 +131,17 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.walk_deep_probability = value.parse().expect("--walk-deep")
             }
             "--walk-register-check" => {
-                let (size, every) = value.split_once(':').expect("--walk-register-check size:every");
+                let (size, every) = value
+                    .split_once(':')
+                    .expect("--walk-register-check size:every");
                 arguments.settings.walk_register_check_size = size.parse().expect("size");
                 arguments.settings.walk_register_check_every = every.parse().expect("every");
             }
-            "--walk-slack" => {
-                arguments.settings.walk_slack = value.parse().expect("--walk-slack")
+            "--walk-register-check-min" => {
+                arguments.settings.walk_register_check_min =
+                    value.parse().expect("--walk-register-check-min")
             }
+            "--walk-slack" => arguments.settings.walk_slack = value.parse().expect("--walk-slack"),
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")
             }
@@ -154,22 +165,41 @@ fn main() {
             .expect("thread pool");
     }
     let reader = BufReader::new(File::open(&arguments.input).expect("open input"));
-    let tasks: Vec<Task> = reader
+    let mut tasks: Vec<Task> = reader
         .lines()
         .map(|line| serde_json::from_str(&line.expect("read line")).expect("parse task"))
         .collect();
+    // Long programs hold most of the gap; give them more of the same total time, and start them
+    // first so the long runs do not end up alone at the tail of the pass.
+    let size = |task: &Task| {
+        task.program
+            .as_ref()
+            .map_or(4 * task.targets.len(), Vec::len)
+            .max(1) as f64
+    };
+    let weights: Vec<f64> = tasks
+        .iter()
+        .map(|task| size(task).powf(arguments.size_exponent))
+        .collect();
+    let mean_weight = weights.iter().sum::<f64>() / weights.len().max(1) as f64;
+    let mut timed: Vec<(f64, Task)> = weights
+        .into_iter()
+        .zip(tasks.drain(..))
+        .map(|(weight, task)| (arguments.seconds * weight / mean_weight, task))
+        .collect();
+    timed.sort_by(|left, right| right.0.total_cmp(&left.0));
     let writer = Mutex::new(BufWriter::new(
         File::create(&arguments.output).expect("create output"),
     ));
     let settings = arguments.settings;
     let done = AtomicUsize::new(0);
     let saved = AtomicUsize::new(0);
-    let total = tasks.len();
+    let total = timed.len();
 
-    tasks.par_iter().for_each(|task| {
+    timed.par_iter().with_max_len(1).for_each(|(seconds, task)| {
         // A bug on one puzzle must not lose the others' results: skip it and report.
         let Ok(outcome) =
-            catch_unwind(|| improve(task, &settings, arguments.seconds, arguments.seed))
+            catch_unwind(|| improve(task, &settings, *seconds, arguments.seed))
         else {
             eprintln!("{}: engine panicked, puzzle skipped", task.id);
             done.fetch_add(1, Ordering::Relaxed);

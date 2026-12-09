@@ -90,6 +90,12 @@ pub struct Settings {
     /// changes and return to the last fitting set when they no longer fit.
     pub walk_register_check_size: usize,
     pub walk_register_check_every: u64,
+    /// When non-zero, a failed register check halves the interval down to this, and a passed
+    /// one doubles it back up to `walk_register_check_every`.
+    pub walk_register_check_min: u64,
+    /// Build the scratch, windowed and beam seeds even when an input program is given. They
+    /// rarely beat a searched input and cost seconds on large puzzles.
+    pub seeds_with_input: bool,
     /// Order-annealing moves of a register check.
     pub walk_register_anneal: usize,
 }
@@ -150,7 +156,9 @@ impl Default for Settings {
             walk_rebuild_share: 0.2,
             walk_deep_probability: 0.4,
             walk_register_check_size: 60,
-            walk_register_check_every: 50,
+            walk_register_check_every: 100,
+            walk_register_check_min: 8,
+            seeds_with_input: false,
             walk_register_anneal: 4_000,
         }
     }
@@ -951,7 +959,11 @@ fn deep_rebuild(
             });
         }
     }
-    if best_count <= allowed { best } else { Vec::new() }
+    if best_count <= allowed {
+        best
+    } else {
+        Vec::new()
+    }
 }
 
 /// Derivations ordered after `positions` (from the last schedule that fit); a value without a
@@ -972,7 +984,14 @@ fn guided_nodes(
             .iter()
             .filter_map(|partner| positions.get(partner))
             .fold(f64::INFINITY, |low, &position| low.min(position));
-        fallback.insert(value, if earliest.is_finite() { earliest - 0.5 } else { 1e9 });
+        fallback.insert(
+            value,
+            if earliest.is_finite() {
+                earliest - 0.5
+            } else {
+                1e9
+            },
+        );
     }
     set.derivations_by(|value| {
         positions
@@ -1009,8 +1028,11 @@ fn triple_walk(
     best_program: &mut Option<Vec<Instruction>>,
 ) -> (Vec<(Value, Definition)>, u64) {
     let load = |values: &[Value]| {
-        let mut set =
-            TripleSet::new(&problem.starting_values, &problem.targets, problem.value_limit);
+        let mut set = TripleSet::new(
+            &problem.starting_values,
+            &problem.targets,
+            problem.value_limit,
+        );
         for &value in values {
             if !set.contains(value) {
                 set.enumerate(value);
@@ -1042,6 +1064,7 @@ fn triple_walk(
     let mut register_checks = 0u64;
     let mut register_backtracks = 0u64;
     let mut changes_since_check = 0u64;
+    let mut check_interval = settings.walk_register_check_every;
     if std::env::var_os("ELF_DEBUG").is_some() {
         eprintln!(
             "{} walk start: cost {} triples {} candidates {}",
@@ -1084,7 +1107,7 @@ fn triple_walk(
             }
         }
         iterations += 1;
-        if check_registers && changes_since_check >= settings.walk_register_check_every {
+        if check_registers && changes_since_check >= check_interval {
             changes_since_check = 0;
             register_checks += 1;
             let fitted = guided_nodes(&mut set, &positions).and_then(|nodes| {
@@ -1102,15 +1125,26 @@ fn triple_walk(
                     let peak = graph.peak(&identity);
                     (identity, peak)
                 } else {
-                    graph.anneal_order(identity, settings.walk_register_anneal, problem.registers, random)
+                    graph.anneal_order(
+                        identity,
+                        settings.walk_register_anneal,
+                        problem.registers,
+                        random,
+                    )
                 };
                 (peak <= problem.registers).then(|| order_positions(&nodes, &order))
             });
             if let Some(fitted_positions) = fitted {
                 feasible_values = set.member_values();
                 positions = fitted_positions;
+                if settings.walk_register_check_min > 0 {
+                    check_interval = (check_interval * 2).min(settings.walk_register_check_every);
+                }
             } else {
                 register_backtracks += 1;
+                if settings.walk_register_check_min > 0 {
+                    check_interval = (check_interval / 2).max(settings.walk_register_check_min);
+                }
                 set = load(&feasible_values);
                 failed_cost = usize::MAX;
             }
@@ -1221,9 +1255,14 @@ fn triple_walk(
     }
     if std::env::var_os("ELF_DEBUG").is_some() {
         eprintln!(
-            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}",
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}",
             task.id,
-            set.cost()
+            set.cost(),
+            set.full_closures,
+            set.incremental_closures,
+            set.affected_total as f64 / set.incremental_closures.max(1) as f64,
+            set.members_total as f64 / set.incremental_closures.max(1) as f64,
+            set.quick_rejections
         );
     }
     (best_nodes, iterations)
@@ -1257,7 +1296,11 @@ fn walk_check_best(
             if *register_failures <= 3 && std::env::var_os("ELF_DEBUG").is_some() {
                 let graph = Graph::new(&nodes, &problem.starting_values);
                 let (_, peak) = graph.best_order(random, 200, 50_000, problem.registers);
-                eprintln!("{} walk: cost {} does not fit, peak {peak}", task.id, nodes.len());
+                eprintln!(
+                    "{} walk: cost {} does not fit, peak {peak}",
+                    task.id,
+                    nodes.len()
+                );
             }
             return;
         };
@@ -1286,21 +1329,24 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     let start_length = replayed.as_ref().map(Vec::len);
 
     let mut seeds: Vec<(String, Vec<(Value, Definition)>)> = Vec::new();
-    seeds.push((
-        "scratch".into(),
-        construct_from(&problem, settings, &[], &mut random),
-    ));
     if let Some(values) = &replayed {
         seeds.push((
             "input".into(),
             construct_from(&problem, settings, values, &mut random),
         ));
     }
-    for window in [1, 2, 4] {
-        let nodes = construct_windowed(&problem, settings, window, &mut random);
-        seeds.push((format!("window {window}"), nodes));
+    let build_seeds = replayed.is_none() || settings.seeds_with_input;
+    if build_seeds {
+        seeds.push((
+            "scratch".into(),
+            construct_from(&problem, settings, &[], &mut random),
+        ));
+        for window in [1, 2, 4] {
+            let nodes = construct_windowed(&problem, settings, window, &mut random);
+            seeds.push((format!("window {window}"), nodes));
+        }
     }
-    for beam in &settings.beams {
+    for beam in settings.beams.iter().filter(|_| build_seeds) {
         let nodes = beam::construct(
             &problem.starting_values,
             &problem.targets,
@@ -1365,7 +1411,10 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         );
         walk_iterations = iterations;
         if debug {
-            eprintln!("{} walk: {iterations} iterations, best {best_length}", task.id);
+            eprintln!(
+                "{} walk: {iterations} iterations, best {best_length}",
+                task.id
+            );
         }
         seed_nodes = nodes;
         (current_peak, current_objective) = evaluate(&problem, settings, &seed_nodes, &mut random);
