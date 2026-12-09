@@ -1,6 +1,8 @@
 """``kego ps``: parsing a machine's report, folding job trees, and telling live runs from stale."""
 
+from kego.cli.commands import ps
 from kego.cli.commands.ps import Run, format_table, parse_report, short_time, split_runs
+from kego.fleet import Machine
 
 RUN_ID = "b528e4609f5f4d6689d96b0e8dcc4371"
 REPORT = f"""CORES 24
@@ -72,3 +74,12 @@ def test_table_has_one_line_per_machine():
 
 def test_short_time():
     assert [short_time(text) for text in ("06:35", "01:00:02", "2-03:04:05")] == ["6m", "1h00m", "2d3h"]
+
+
+def test_offline_tailnet_host_is_not_tried(monkeypatch):
+    def no_ssh(*arguments, **keywords):
+        raise AssertionError("ssh to an offline host")
+
+    monkeypatch.setattr(ps.subprocess, "run", no_ssh)
+    machine = Machine(name="omarchyl", ssh="kristian@omarchyl", role="gpu", repo="/home/kristian/projects/kego")
+    assert ps.query_machine(machine, "mac", frozenset({"omarchyl"})).error == "offline"

@@ -18,6 +18,23 @@ def _tailscale_short(dns: str) -> str:
     return dns.strip(".").split(".")[0]
 
 
+def tailscale_offline() -> set[str]:
+    """Short MagicDNS names of tailnet peers Tailscale reports offline (empty without Tailscale).
+    Asking Tailscale is instant; ssh to an offline host waits for its connect timeout."""
+    try:
+        out = subprocess.run(
+            ["tailscale", "status", "--json"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        peers = json.loads(out.stdout).get("Peer") or {}
+    except Exception:
+        return set()
+    return {_tailscale_short(peer.get("DNSName", "")) for peer in peers.values() if not peer.get("Online")}
+
+
 def _tailscale_name() -> str | None:
     """This machine's Tailscale MagicDNS name (e.g. ``kristians-macbook-pro``), or ``None``
     if Tailscale is not installed/running. The whole fleet shares a tailnet, so this is the

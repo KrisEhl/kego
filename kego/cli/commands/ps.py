@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from mlflow.tracking import MlflowClient
 
-from kego.fleet import Machine, load_fleet, machine_name
+from kego.fleet import Machine, load_fleet, machine_name, tailscale_offline
 from kego.fleet import repo_root as find_repo_root
 from kego.tracking.resolve import default_tracking_uri
 
@@ -43,7 +43,7 @@ JOB_PATTERN = re.compile(r"kego (job run|league|train-agent)|train[-_]agent|run_
 RUN_ID_PATTERN = re.compile(r"KEGO_MLFLOW_RUN_ID=([0-9a-f]{32})")
 # Runs with no machine tag cannot be checked against processes; they count as stale after this.
 UNTAGGED_STALE_SECONDS = 24 * 3600
-_SSH_TIMEOUT_SECONDS = 8
+_SSH_TIMEOUT_SECONDS = 3  # offline tailnet hosts are skipped before ssh; this is the fallback
 _JOB_PROCESSES = "kego job run|kego league|kego train-agent|train_agent|run_league"
 
 REPORT_SCRIPT = rf"""
@@ -160,12 +160,12 @@ def split_runs(report: MachineReport, runs: list[Run]) -> tuple[list[Run], list[
     return live + unmatched[:spare], unmatched[spare:]
 
 
-def query_machine(machine: Machine) -> MachineReport:
-    """Run ``REPORT_SCRIPT`` on ``machine`` (locally when it is this machine)."""
-    is_local = False
-    with contextlib.suppress(Exception):
-        is_local = machine.name == machine_name()
-    if is_local:
+def query_machine(machine: Machine, local_name: str = "", offline: frozenset[str] = frozenset()) -> MachineReport:
+    """Run ``REPORT_SCRIPT`` on ``machine`` (locally when it is ``local_name``); a host Tailscale
+    reports offline is not tried."""
+    if machine.ssh.rpartition("@")[2].lower() in offline:
+        return MachineReport(machine.name, error="offline")
+    if machine.name == local_name:
         command = ["bash", "-c", REPORT_SCRIPT]
     else:
         command = [
@@ -214,7 +214,11 @@ def survey(
     client = MlflowClient(tracking_uri=default_tracking_uri())
     with ThreadPoolExecutor(len(machines) + 1) as pool:
         runs_future = pool.submit(running_runs, client)
-        reports = list(pool.map(query_machine, machines))
+        offline = frozenset(tailscale_offline())
+        local_name = ""
+        with contextlib.suppress(Exception):
+            local_name = machine_name()
+        reports = list(pool.map(lambda machine: query_machine(machine, local_name, offline), machines))
         runs: list[Run] = []
         with contextlib.suppress(Exception):
             runs = runs_future.result()
