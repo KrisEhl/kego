@@ -23,6 +23,7 @@ import os
 import random
 import socketserver
 import threading
+import time
 
 import torch
 from kick import LateralRebuilder
@@ -45,6 +46,8 @@ def rebuild(request: dict, limits: dict[torch.device, threading.Semaphore], sett
     available = set(request["available"])
     target, limit = request["target"], request["limit"]
     with limits[rebuilder.device]:
+        if settings.slow_down:
+            time.sleep(settings.slow_down)  # experiments: a slower GPU, holding the device like real work
         if settings.bloom:
             values, costs, lookup = rebuilder.bloom_neighbourhood(available, limit, settings.sample or 1_000_000)
         else:
@@ -106,6 +109,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--socket", default="/tmp/kego-rebuild.sock")
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent joins per device")
+    parser.add_argument("--slow-down", type=float, default=0.0, help="experiments: extra seconds per request")
     parser.add_argument("--deep", action="store_true", help="also try Horner and factor-offset shapes")
     parser.add_argument("--bloom", action="store_true", help="two-step lookups through a Bloom filter (no sort)")
     parser.add_argument(

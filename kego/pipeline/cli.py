@@ -29,6 +29,7 @@ from kego.cli.commands.cancel import cancel_run
 from kego.cli.commands.job import dispatch_job, init_challenge, list_jobs, run_job_here, solutions_command
 from kego.cli.commands.league import merge_leagues, run_league_locally, show_league_matrix
 from kego.cli.commands.logs import run_logs
+from kego.cli.commands.ps import run_ps
 from kego.cli.commands.train_agent import train_agent_overrides
 from kego.fleet import repo_root as find_repo_root
 from kego.jobs import parse_overrides
@@ -99,6 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument("--message", default="")
 
     sub.add_parser("status", parents=[common], help="check current training runs")
+
+    sub.add_parser("ps", help="what is running on every fleet machine (processes, load, GPUs, MLflow runs)")
 
     cancel = sub.add_parser("cancel", parents=[common], help="kill an active local, Ray, or fleet run")
     cancel.add_argument(
@@ -456,6 +459,9 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "ps":
+        return run_ps()
 
     task_name = getattr(args, "task", None) or detect_task()
 
