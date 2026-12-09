@@ -30,6 +30,9 @@ pub struct Problem {
     target_set: FxHashSet<Value>,
     value_limit: Value,
     registers: usize,
+    /// Most values `emit` may recompute to fit the registers (0: none; see
+    /// `Graph::emit_rematerialized`).
+    pub rematerialize: usize,
 }
 
 impl Problem {
@@ -50,6 +53,7 @@ impl Problem {
             start_set,
             value_limit: task.value_limit,
             registers: task.registers,
+            rematerialize: 0,
         }
     }
 }
@@ -87,6 +91,8 @@ pub struct Settings {
     /// Adapt the time shares of GPU rebuilds, CPU rebuilds and swaps to their recent reward
     /// (`MoveMix`) instead of keeping `gpu_share` and `walk_rebuild_share` fixed.
     pub walk_adaptive: bool,
+    /// Values `emit` may recompute when a set does not fit the registers (`Problem::rematerialize`).
+    pub rematerialize: usize,
     /// Failed register checks in a row the walk may pass through before it goes back to its last
     /// set that fit (0: go back at the first). Overflow is then a cost paid for a while, not a wall.
     pub walk_register_patience: u32,
@@ -183,6 +189,7 @@ impl Default for Settings {
             walk_slack: 50,
             walk_greedy_prune: false,
             walk_adaptive: false,
+            rematerialize: 0,
             walk_register_patience: 0,
             walk_rebuild_share: 0.2,
             walk_deep_probability: 0.4,
@@ -679,10 +686,13 @@ fn emit(
 ) -> Option<Vec<Instruction>> {
     let graph = Graph::new(nodes, &problem.starting_values);
     let (order, peak) = graph.best_order(random, 200, 50_000, problem.registers);
-    if peak > problem.registers {
+    let program = if peak <= problem.registers {
+        graph.emit(&order, problem.registers)?
+    } else if problem.rematerialize > 0 {
+        graph.emit_rematerialized(&order, problem.registers, problem.rematerialize)?
+    } else {
         return None;
-    }
-    let program = graph.emit(&order, problem.registers)?;
+    };
     match replay(task, &program) {
         Ok(_) => Some(program),
         Err(error) => {
@@ -1653,7 +1663,9 @@ fn walk_check_best(
         return;
     };
     if nodes.len() < *best_length {
-        let Some(program) = emit(task, problem, &nodes, random) else {
+        let Some(program) =
+            emit(task, problem, &nodes, random).filter(|program| program.len() < *best_length)
+        else {
             *register_failures += 1;
             *failed_cost = set.cost();
             if *register_failures <= 3 && std::env::var_os("ELF_DEBUG").is_some() {
@@ -1683,7 +1695,8 @@ pub struct Outcome {
 
 /// Improve `task`'s program for `seconds`; returns the best valid program found if it beats the input.
 pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Outcome {
-    let problem = Problem::new(task);
+    let mut problem = Problem::new(task);
+    problem.rematerialize = settings.rematerialize;
     let mut random = Random::new(seed ^ fxhash_str(&task.id));
     let debug = std::env::var_os("ELF_DEBUG").is_some();
     let replayed = task
@@ -1765,8 +1778,10 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
 
     let mut best_length = start_length.unwrap_or(usize::MAX);
     let mut best_program: Option<Vec<Instruction>> = None;
-    if current_peak <= problem.registers && seed_nodes.len() < best_length {
-        if let Some(program) = emit(task, &problem, &seed_nodes, &mut random) {
+    if current_peak <= problem.registers + problem.rematerialize && seed_nodes.len() < best_length {
+        if let Some(program) = emit(task, &problem, &seed_nodes, &mut random)
+            .filter(|program| program.len() < best_length)
+        {
             best_length = program.len();
             best_program = Some(program);
         }
@@ -1870,7 +1885,9 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             if state.len() < best_length {
                 scheduled += 1;
                 let nodes = state.ordered_nodes();
-                if let Some(program) = emit(task, &problem, &nodes, &mut random) {
+                if let Some(program) = emit(task, &problem, &nodes, &mut random)
+                    .filter(|program| program.len() < best_length)
+                {
                     best_length = program.len();
                     best_program = Some(program);
                 }
@@ -1886,8 +1903,10 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
         current_peak = peak;
         current_objective = objective;
-        if peak <= problem.registers && nodes.len() < best_length {
-            if let Some(program) = emit(task, &problem, &nodes, &mut random) {
+        if peak <= problem.registers + problem.rematerialize && nodes.len() < best_length {
+            if let Some(program) = emit(task, &problem, &nodes, &mut random)
+                .filter(|program| program.len() < best_length)
+            {
                 best_length = program.len();
                 best_program = Some(program);
             }

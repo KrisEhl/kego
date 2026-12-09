@@ -133,6 +133,9 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.walk_register_patience =
                     value.parse().expect("--walk-register-patience")
             }
+            "--rematerialize" => {
+                arguments.settings.rematerialize = value.parse().expect("--rematerialize")
+            }
             "--walk-adaptive" => {
                 arguments.settings.walk_adaptive =
                     value.parse().expect("--walk-adaptive true|false")
