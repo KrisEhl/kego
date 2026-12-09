@@ -210,6 +210,16 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <li><b>As kicks before a walk:</b> random equal-cost rebuilds, then a 60 s walk. 15 kicks saved 40 and 43 where a plain walk saved 26. After a few rounds the same setting gave 18 against 17.</li>
 <li><b>As a move inside the walk:</b> the Rust engine sends the request to a GPU service over a Unix socket. The new values are added, anything now redundant is pruned, and the walk's own acceptance rule decides. This roughly doubles what the walk saves.</li>
 </ul>
+<h3>Making each request cheaper</h3>
+<p>One request took about 88 ms on an RTX 3090: 47 ms to build the two-step set and 40 ms to join it. Three changes brought that to about 53 ms. The build now sorts once instead of three times. The six operator forms of a derivation are checked in one pass. And the join pairs only a random million of the two-step values as left operands, while the partner is still looked up in the whole set. That sample finds 27 of the 31 rebuilds the full join finds. Two other ideas failed. Caching one set for the whole walk proposed values built from the very instructions being removed. Sampling the set itself lost pairs roughly quadratically, because both halves of a pair must survive: 7 of 31 found.</p>
+<div class="scroll"><table>
+<thead><tr><th>64 long programs, later store, 60 s walk</th><th class="num">Saved</th></tr></thead>
+<tbody>
+<tr><td>GPU moves at 30%, full join</td><td class="num">17</td></tr>
+<tr><td><b>GPU moves at 30%, sampled join</b></td><td class="num"><b>29</b></td></tr>
+<tr><td>GPU moves at 50%, sampled join</td><td class="num">12</td></tr>
+</tbody></table></div>
+<p class="ref">These programs had been through more rounds than those in the chart, so they save less in every arm. Cheaper requests mean more GPU moves per second of walk.</p>
 <h3>Where it runs</h3>
 <p>Our <code>kego</code> fleet jobs run it on two machines: one with two RTX 3090s and 24 cores, one with an RTX 2080 Ti and 16. Each round pulls the best program per puzzle that any machine has published, walks every program of 150+ instructions, and publishes its store again. Every incoming program is replayed before it is kept, so machines never need to coordinate.</p>
 </div>
@@ -228,22 +238,31 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <h2>How most of the leaderboard gets its programs: one shared frontier</h2>
 <p>Most public notebooks do not build programs from nothing. They read every public source they can: notebook outputs, attached datasets and programs pasted into notebook code. They replay each program with an exact referee and keep the shortest valid one per puzzle. That per-puzzle minimum is the <em>public frontier</em>. A notebook then searches part of the frontier with its own engine, publishes the improved programs, and the next notebook merges them again.</p>
 <p>The frontier therefore improves as a whole. One notebook reports it at 132,236 on 22 Nov and 125,012 about 400 hours later. Much of that came from multi-seed runs of public engines, and since 25 Nov mostly from triwalk annealing. Rerunning the same engines on programs nobody had changed saved almost nothing. A program someone had just rewritten gave about nine times more per search hour, so merge notebooks re-search what changed most recently.</p>
-<p>The leaderboard shows the result. On 8 Dec 813 of 5,076 teams were at 125,012 or better, and 2,237 were under 126,000. The leader, at 122,442, is only 2% better than that cluster.</p>
+<p>The leaderboard shows the result. On 8 Dec 813 of 5,076 teams were at 125,012 or better. A day later it was 1,144 of 5,191, and the public frontier itself had reached 124,917. The leader, at 122,427, is only 2% better than that cluster, and the top 10 moved by 15 to 20 instructions overnight.</p>
 </div>
 <div>
 <h3>Where we stand</h3>
 <div class="scroll"><table>
-<thead><tr><th>Public leaderboard, 8 Dec</th><th class="num">Score</th><th class="num">Teams at or better</th></tr></thead>
+<thead><tr><th>Public leaderboard, 9 Dec 14:43</th><th class="num">Score</th><th class="num">Teams at or better</th></tr></thead>
 <tbody>
-<tr><td>Leader</td><td class="num">122,442</td><td class="num">1</td></tr>
-<tr><td>100th place</td><td class="num">124,819</td><td class="num">100</td></tr>
-<tr><td>Public frontier notebook</td><td class="num">125,012</td><td class="num">813</td></tr>
-<tr><td>Under 126,000</td><td class="num">126,000</td><td class="num">2,237</td></tr>
-<tr><td><b>Ours, built from scratch</b></td><td class="num"><b>146,790</b></td><td class="num"><b>3,620</b></td></tr>
-<tr><td><b>Ours, 9 Dec</b></td><td class="num"><b>145,272</b></td><td class="num">not re-counted</td></tr>
+<tr><td>Leader</td><td class="num">122,427</td><td class="num">1</td></tr>
+<tr><td>10th place</td><td class="num">123,384</td><td class="num">10</td></tr>
+<tr><td>100th place</td><td class="num">124,769</td><td class="num">100</td></tr>
+<tr><td>500th place</td><td class="num">124,919</td><td class="num">500</td></tr>
+<tr><td>Old public frontier</td><td class="num">125,012</td><td class="num">1,144</td></tr>
+<tr><td><b>Ours, built from scratch</b></td><td class="num"><b>145,272</b></td><td class="num"><b>3,698</b></td></tr>
 </tbody></table></div>
-<p>Our rule is the opposite of merging. Every seed comes from our own builders, and no public program goes into the store. We read the public methods and run public engines only as a yardstick. A frontier gathers many weeks of many people's search, so we sit about 16% above it, and when we last measured, the gap was similar in every puzzle family. That gap is the measure of our engine, not of our compute.</p>
-<p class="ref">Frontier history and the per-hour figures come from the public notebook “Santa 2026 | Triwalk Live Annealing”. The leaderboard counts come from the public leaderboard download.</p>
+<p>Our main store follows the opposite rule. Every seed comes from our own builders, and no public program goes into it, so its total measures our method alone. A frontier gathers many weeks of many people's search, and we sit about 16% above it.</p>
+<p>Since 9 Dec a second store, <em>frontier</em>, starts from the public programs plus ours, every one replayed before it is kept. Puzzle by puzzle, ours tie the public program on 136 puzzles and are longer on the other 864. The gap grows with length: 5% on programs under 100 instructions, 16% from 100 to 150, 20% above 150. Our engine's first round on the frontier store, over its 340 or so longest programs, saved 1 instruction. That is what the public logs predict for converged programs: a few instructions per hour of a whole machine.</p>
+<p class="ref">Frontier history and the per-hour figures come from the public notebooks “Santa 2026 | Triwalk Live Annealing” and “Deep Rebuild Annealing”. The leaderboard counts come from two public leaderboard downloads, 8 and 9 Dec.</p>
+<h3>What the leading notebooks do that we did not</h3>
+<ul>
+<li><b>More rebuild shapes.</b> A Horner chain <code>X = ((s ∘ c) ∘ b) ∘ a</code> and a factor offset <code>X ± r = A × B</code>, besides the (2,2) split we search. We added both. On 40 real requests they found a rebuild 27 times, cheaper than the join's best 3 times.</li>
+<li><b>A Bloom filter in place of the sort.</b> The GPU only proposes partners and the CPU derives each one exactly, so a false hit costs nothing. Added and checked against the exact join.</li>
+<li><b>The freshest programs first.</b> A program that changed an hour ago has an unexplored neighbourhood. Our stores now record when each program changed.</li>
+<li><b>Stronger register fitting.</b> Their 48-register check fails on most moves for programs of 200+ instructions. Ours fails on 18% to 100% of checks, about 45% on average. Four times the effort per check did not help, so the next step is rematerialization: computing a value twice to free a register.</li>
+</ul>
+<p>Annealing that heats then cools, from 2% to 0.05% grow probability, we already had. Each new idea is being measured on the same 64 programs.</p>
 </div>
 </div>
 </section>
@@ -268,7 +287,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. Moving the passes to a fleet machine and giving long programs more of each pass's time brought 146,790 down to 145,272. GPU kicks and then GPU moves inside the walk keep it falling. The walk's CPU time is now the limit, not the GPUs, so the next steps are more machines, and moving the remaining Python around each rebuild into the engine.</p>
+<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. Moving the passes to a fleet machine and giving long programs more of each pass's time brought 146,790 down to 145,272. GPU kicks and then GPU moves inside the walk keep it falling: the fleet has published 144,948. Merging the public frontier would reach about 124,900 at once, but our engine saves almost nothing on those programs. So most of the compute now goes to improving the method: cheaper GPU requests, the public notebooks' rebuild shapes, freshness, and register fitting.</p>
 </div>
 </div>
 </div>
