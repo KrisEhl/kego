@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from kego.pipeline.config import SubmitConfig
 from kego.pipeline.submit import Submitter
 from kego.pipeline.task import RawData
@@ -289,6 +291,7 @@ deck_file = "decks/mock_deck.csv"
         assert "print('base agent')" in notebook_content
 
 
+@pytest.mark.torch
 def test_pokemon_mcts_submission_agent_auto_loads_packaged_weights(tmp_path, monkeypatch):
     """Kaggle calls ``agent()`` without our local league's explicit model_path.
     The submitted MCTS agent must therefore discover packaged mcts.pth itself."""

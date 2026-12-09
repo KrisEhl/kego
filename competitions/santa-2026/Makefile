@@ -12,16 +12,18 @@ SEED ?= 1
 improve:
 	uv run python improve.py --seconds $(SECONDS_PER_PUZZLE) --seed $(SEED)
 
-FIRST_SEED ?= 100
-LAST_SEED ?= 999
-
-# Run passes with consecutive seeds until LAST_SEED (or Ctrl-C); every pass keeps its gains.
+# Improvement passes on any fleet machine, sharing the best programs through MLflow:
+#   make crunch                      # here, until stopped
+#   make crunch MACHINE=omarchyd     # on a fleet machine (ships the committed HEAD)
 crunch:
-	for seed in $$(seq $(FIRST_SEED) $(LAST_SEED)); do uv run python improve.py --seconds $(SECONDS_PER_PUZZLE) --seed $$seed || break; done
+	uv run kego job run crunch --task santa-2026 --set seconds=$(SECONDS_PER_PUZZLE) $(if $(MACHINE),--target $(MACHINE) --ref HEAD,)
 
-# Merge another machine's store: make merge FROM=/path/to/best_scored.json
-merge:
-	uv run python merge.py --from $(FROM)
+# Fleet-wide best programs: who published what, and merging them into the local store.
+fleet-status:
+	uv run kego solutions status --task santa-2026
+
+fleet-pull:
+	uv run kego solutions pull --task santa-2026
 
 test:
 	uv run pytest tests -q -n0
@@ -34,4 +36,4 @@ submit:
 submissions:
 	uv tool run --with six kaggle competitions submissions -c santa-2026 | head -8
 
-.PHONY: solve improve crunch merge test submit submissions
+.PHONY: solve improve crunch fleet-status fleet-pull test submit submissions

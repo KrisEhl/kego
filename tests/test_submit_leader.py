@@ -13,6 +13,7 @@ def load_submit_leader():
     return module
 
 
+@pytest.mark.torch
 def test_select_elo_leader_uses_first_ranked_model():
     module = load_submit_leader()
     rows = [{"version": "31", "elo": 1700}, {"version": "30", "elo": 1680}]
@@ -20,6 +21,7 @@ def test_select_elo_leader_uses_first_ranked_model():
     assert module.select_elo_leader(rows) == rows[0]
 
 
+@pytest.mark.torch
 def test_select_elo_leader_rejects_empty_registry():
     module = load_submit_leader()
 
@@ -27,6 +29,7 @@ def test_select_elo_leader_rejects_empty_registry():
         module.select_elo_leader([])
 
 
+@pytest.mark.torch
 def test_set_competition_value_replaces_or_adds_selected_model_metadata():
     module = load_submit_leader()
     content = (
@@ -44,6 +47,7 @@ def test_set_competition_value_replaces_or_adds_selected_model_metadata():
     assert '[train]\ndeck_file = "decks/training.csv"' in content
 
 
+@pytest.mark.torch
 def test_validate_variant_metadata_requires_registry_deck_and_architecture(tmp_path):
     module = load_submit_leader()
     variant = tmp_path / "variant.toml"
@@ -60,6 +64,7 @@ def test_validate_variant_metadata_requires_registry_deck_and_architecture(tmp_p
         module.validate_variant_metadata("30", "abomasnow", "(192, 4, 384, 2, 2)", "large256_abomasnow", variant)
 
 
+@pytest.mark.torch
 def test_resolve_registry_model_fetches_exact_version_directly():
     module = load_submit_leader()
     archived = SimpleNamespace(version="30", tags={"deck": "abomasnow"}, current_stage="Archived")

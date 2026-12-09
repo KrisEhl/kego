@@ -69,6 +69,7 @@ def test_rate_round_uses_prior_rating_for_known_player():
     assert 1500.0 < out["v1"].elo < 1700.0  # used prior 1700/60 (a default-fallback would crash to ~1132)
 
 
+@pytest.mark.torch
 def test_download_checkpoint_uses_version_checkpoint_filename(tmp_path):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -98,6 +99,7 @@ def test_download_checkpoint_uses_version_checkpoint_filename(tmp_path):
     )
 
 
+@pytest.mark.torch
 def test_download_checkpoint_uses_cached_single_pth_without_filename_tag(tmp_path):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -113,6 +115,7 @@ def test_download_checkpoint_uses_cached_single_pth_without_filename_tag(tmp_pat
     assert Path(module.download_checkpoint(object(), version, str(cache), debug=False)) == expected
 
 
+@pytest.mark.torch
 def test_download_checkpoint_discards_corrupt_cache_and_refetches(tmp_path):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -141,6 +144,7 @@ def test_download_checkpoint_discards_corrupt_cache_and_refetches(tmp_path):
     assert corrupt.read_bytes() == _checkpoint_bytes("good")  # corrupt file replaced with good checkpoint
 
 
+@pytest.mark.torch
 def test_registry_cache_helpers_use_stable_run_ids(tmp_path):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -152,6 +156,7 @@ def test_registry_cache_helpers_use_stable_run_ids(tmp_path):
     assert module._registry_cache_dir(tmp_path / "cache_root", "abc123") == tmp_path / "cache_root" / "run_abc123"
 
 
+@pytest.mark.torch
 def test_download_checkpoint_discovers_remote_pth_before_scp(tmp_path, monkeypatch):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -193,6 +198,7 @@ def test_download_checkpoint_discovers_remote_pth_before_scp(tmp_path, monkeypat
     assert calls[1][0] == "scp"
 
 
+@pytest.mark.torch
 def test_persist_league_artifacts_writes_mergeable_files(tmp_path, monkeypatch):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -256,6 +262,7 @@ def test_registry_league_refuses_to_guess_missing_deck_tag():
     assert "Refusing to guess a deck for registry-backed league evaluation" in content
 
 
+@pytest.mark.torch
 def test_instantiate_mcts_agent_binds_configured_instance(monkeypatch):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -289,6 +296,7 @@ def test_instantiate_mcts_agent_binds_configured_instance(monkeypatch):
     assert loaded["mod"].agent({}) == ("checkpoint.pth", "abomasnow.csv")
 
 
+@pytest.mark.torch
 def test_aggregate_completed_results_skips_pending_and_failed_games():
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -306,6 +314,7 @@ def test_aggregate_completed_results_skips_pending_and_failed_games():
     assert games.tolist() == [[0, 2, 0], [2, 0, 0], [0, 0, 0]]
 
 
+@pytest.mark.torch
 def test_indexed_game_failure_aborts_league(monkeypatch):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -317,6 +326,7 @@ def test_indexed_game_failure_aborts_league(monkeypatch):
         module._run_single_game_indexed((object(), 7))
 
 
+@pytest.mark.torch
 def test_pool_results_fail_when_no_game_completes_before_timeout():
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)
@@ -364,6 +374,7 @@ def test_filter_worse_versions():
     assert {v.version for v in dropped} == {"1"}
 
 
+@pytest.mark.torch
 def test_persist_league_artifacts_saves_dropped_variants(tmp_path):
     league_path = Path(__file__).resolve().parents[1] / "competitions" / "pokemon-tcg-ai-battle" / "run_league.py"
     spec = importlib.util.spec_from_file_location("pokemon_run_league", league_path)

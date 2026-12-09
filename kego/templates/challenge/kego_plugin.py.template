@@ -1,0 +1,31 @@
+"""kego solutions plugin for {task}: how kego loads, saves and scores this challenge's solutions.
+
+kego merges stores from every machine with it, keeping the better valid solution per instance.
+Solutions must be JSON-serializable.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from kego.solutions import SolutionPlugin
+
+PATH_STORE = Path(__file__).parent / "outputs" / "best.json"
+
+
+class Plugin(SolutionPlugin):
+    direction = "minimize"  # or "maximize"
+
+    def load(self) -> dict[str, Any]:
+        return json.loads(PATH_STORE.read_text()) if PATH_STORE.exists() else {}
+
+    def save(self, solutions: dict[str, Any]) -> None:
+        PATH_STORE.parent.mkdir(parents=True, exist_ok=True)
+        PATH_STORE.write_text(json.dumps(solutions))
+        # TODO: also write the submission file here if the challenge has one.
+
+    def score(self, instance_id: str, solution: Any) -> float:
+        # TODO: validate exactly as the competition does; raise on an invalid solution.
+        raise NotImplementedError

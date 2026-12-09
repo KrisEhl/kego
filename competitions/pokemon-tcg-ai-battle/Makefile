@@ -29,7 +29,7 @@ train-agent-cluster:
 # Follow with `kego status` or monitor in MLflow. Requires the machine in fleet.toml.
 train-agent-fleet:
 	if [ -z "$(MACHINE)" ]; then echo "MACHINE is unset (e.g. MACHINE=omarchyl)" && exit 1; fi
-	uv run kego train-agent --task $(TASK) --target $(MACHINE) --agent $(AGENT) --variant $(VARIANT) --epochs $(EPOCHS) --output $(OUTPUT) $(INIT_FLAG)
+	uv run kego job run train --task $(TASK) --target $(MACHINE) --set agent=$(AGENT) --set variant=$(VARIANT) --set epochs=$(EPOCHS) --set output=$(OUTPUT) --set init_flag="$(INIT_FLAG)"
 
 # --- Ray cluster (the head runs on omarchyd; required before train-agent-cluster) ---
 # The head must run ON the head node, so these SSH in and reuse the canonical
@@ -104,7 +104,7 @@ league:
 #   make league-fleet MACHINE=mn-exjk9p93n75h GAMES=20
 league-fleet:
 	if [ -z "$(MACHINE)" ]; then echo "MACHINE is unset (e.g. MACHINE=omarchyl)" && exit 1; fi
-	uv run kego league --target $(MACHINE) --games $(GAMES) --task $(TASK) --search-count $(SEARCH_COUNT) $(FLEET_WORKERS_FLAG) $(DEBUG_FLAG) $(FLEET_RATING_FLAG) $(CACHE_FLAG) --partial-save-every $(PARTIAL_SAVE_EVERY)
+	uv run kego job run league --task $(TASK) --target $(MACHINE) --set games=$(GAMES) --set search_count=$(SEARCH_COUNT) --set partial_save_every=$(PARTIAL_SAVE_EVERY) --set flags="$(FLEET_WORKERS_FLAG) $(DEBUG_FLAG) $(FLEET_RATING_FLAG) $(CACHE_FLAG)"
 
 # Show the latest saved league matrix without running games. Pass RUN_ID=<mlflow-run>
 # to inspect a specific run.

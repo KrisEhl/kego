@@ -26,10 +26,12 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from kego.cli.commands.cancel import cancel_run
-from kego.cli.commands.league import dispatch_league, merge_leagues, run_league_locally, show_league_matrix
+from kego.cli.commands.job import dispatch_job, init_challenge, list_jobs, run_job_here, solutions_command
+from kego.cli.commands.league import merge_leagues, run_league_locally, show_league_matrix
 from kego.cli.commands.logs import run_logs
-from kego.cli.commands.train_agent import dispatch_train_agent, train_agent_overrides
+from kego.cli.commands.train_agent import train_agent_overrides
 from kego.fleet import repo_root as find_repo_root
+from kego.jobs import parse_overrides
 from kego.pipeline.battle import run_battle_benchmark
 from kego.pipeline.config import ModelConfig, PipelineConfig, load_config
 from kego.pipeline.executor import get_executor
@@ -151,7 +153,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=300,
         help="fail if no game completes for N seconds; 0 disables (default: %(default)s)",
     )
-    league.add_argument("--target", help="fleet machine name to dispatch to (rsync + SSH-launch); omit locally")
     league_sub = league.add_subparsers(dest="league_cmd")
 
     league_matrix = league_sub.add_parser("matrix", parents=[common], help="show a saved task league matrix")
@@ -204,9 +205,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_parser.add_argument(
         "--variant", required=True, help="name of the variant configuration under configs/variants/"
-    )
-    train_parser.add_argument(
-        "--target", help="fleet machine name to dispatch to (rsync + SSH-launch); omit to run locally"
     )
 
     models = sub.add_parser("models", parents=[common], help="show the model-registry Elo standings for a task")
@@ -295,6 +293,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="number of lines to print from the end of the log (default: %(default)s)",
     )
 
+    job = sub.add_parser("job", help="run a challenge's declared jobs (kego.toml [jobs]) here or on the fleet")
+    job_sub = job.add_subparsers(dest="job_cmd", required=True)
+    job_task = argparse.ArgumentParser(add_help=False)
+    job_task.add_argument("--task", help="challenge (competitions/<task>); default: detected from kego.toml")
+    job_sub.add_parser("list", parents=[job_task], help="list the challenge's jobs")
+    job_run = job_sub.add_parser("run", parents=[job_task], help="run a job here, or on --target")
+    job_run.add_argument("name", help="job name from kego.toml [jobs.<name>]")
+    job_run.add_argument("--target", help="fleet machine to run on (rsync + SSH-launch); omit to run here")
+    job_run.add_argument("--ref", help="with --target: ship this commit instead of the working tree")
+    job_run.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="fill a {KEY} placeholder")
+    job_run.add_argument("--first-seed", type=int, help="seed of the first repetition (default: per machine)")
+    job_run.add_argument("--repetitions", type=int, help="stop after N repetitions (default: once, or forever)")
+    job_init = job_sub.add_parser("init", parents=[job_task], help="write a kego.toml (+ plugin) template")
+    job_init.add_argument("--kind", choices=["solutions", "registry"], default="solutions")
+
+    solutions = sub.add_parser("solutions", help="fleet-wide best solutions of a search challenge")
+    solutions.add_argument("action", choices=["status", "pull", "publish"])
+    solutions.add_argument("--task", help="challenge (competitions/<task>); default: detected from kego.toml")
+
     return parser
 
 
@@ -323,8 +340,6 @@ def detect_task() -> str:
 
 
 _train_agent_overrides = train_agent_overrides
-_dispatch_train_agent = dispatch_train_agent
-_dispatch_league = dispatch_league
 _run_logs = run_logs
 _run_league_locally = run_league_locally
 
@@ -449,6 +464,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "cancel":
         return cancel_run(args.target_or_run_id, args.job_id, task_name)
+    if args.command == "solutions":
+        return solutions_command(task_name, args.action)
+    if args.command == "job":
+        if args.job_cmd == "list":
+            return list_jobs(task_name)
+        if args.job_cmd == "init":
+            return init_challenge(task_name, args.kind)
+        overrides = parse_overrides(args.set)
+        if args.target:
+            return dispatch_job(
+                task_name, args.name, args.target, overrides, args.first_seed, args.repetitions, args.ref
+            )
+        if args.ref:
+            parser.error("--ref needs --target (here the working tree is what runs)")
+        return run_job_here(task_name, args.name, overrides, args.first_seed, args.repetitions)
 
     if args.command == "sync":
         pending = pending_registrations()
@@ -609,9 +639,6 @@ def main(argv: list[str] | None = None) -> int:
             return _show_league_matrix(task_name, getattr(args, "run_id", None))
         if league_cmd == "merge":
             return _merge_leagues(task_name, args.run_ids, args.write_ratings, latest=args.latest)
-        target = getattr(args, "target", None)
-        if target:
-            return _dispatch_league(task_name, target, args)
         return _run_league_locally(task_name, args)
 
     if args.command == "run" and not args.config and not getattr(args, "model", None):
@@ -780,9 +807,6 @@ def main(argv: list[str] | None = None) -> int:
         epochs = getattr(args, "epochs", None)
         output = getattr(args, "output", None)
         overrides = _train_agent_overrides(args)
-        target = getattr(args, "target", None)
-        if target and target not in ("local", "cluster"):
-            return _dispatch_train_agent(task_name, target, epochs, output, overrides)
         try:
             pipeline.train_agent(epochs=epochs, output_path=output, **overrides)
         except NotImplementedError as e:

@@ -1,3 +1,4 @@
+import importlib.util
 import shutil
 from pathlib import Path
 
@@ -101,3 +102,13 @@ def sample_train_df():
             "Heart Disease": rng.randint(0, 2, n),
         }
     )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip ``@pytest.mark.torch`` tests where torch is not installed (e.g. CPU-only Macs)."""
+    if importlib.util.find_spec("torch") is not None:
+        return
+    skip = pytest.mark.skip(reason="torch not installed")
+    for item in items:
+        if "torch" in item.keywords:
+            item.add_marker(skip)

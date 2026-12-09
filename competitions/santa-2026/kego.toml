@@ -1,0 +1,16 @@
+# Santa 2026 (Elf Calculator): a search challenge with one best program per puzzle.
+# `kego job run crunch` improves every puzzle once per repetition, pulling the fleet's best
+# programs before and publishing ours after; `--target <machine>` runs it on a fleet machine.
+
+[competition]
+slug = "santa-2026"
+
+[solutions]
+plugin = "kego_plugin:Plugin"
+
+[jobs.crunch]
+description = "Rust engine pass over all 1,000 puzzles, keeping validated gains"
+command = "uv run python improve.py --seconds {seconds} --seed {seed} {engine_flags}"
+defaults = { seconds = "10", engine_flags = "" }
+repeat = true
+collect = "solutions"

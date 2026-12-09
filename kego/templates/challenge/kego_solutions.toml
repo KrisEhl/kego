@@ -1,0 +1,18 @@
+# kego.toml for a search challenge: every instance has a best solution, and any machine
+# can improve them. `kego job run improve` runs here; add `--target <machine>` to run on a
+# fleet machine (fleet.toml). Results are pulled before and published after each repetition.
+
+[competition]
+slug = "{task}"
+
+[solutions]
+# module:Class in this directory, subclassing kego.solutions.SolutionPlugin.
+plugin = "kego_plugin:Plugin"
+
+[jobs.improve]
+description = "one improvement pass over every instance"
+# TODO: your solver. {seed} is filled per repetition; other {names} come from defaults or --set.
+command = "uv run python solve.py --seconds {seconds} --seed {seed}"
+defaults = { seconds = "10" }
+repeat = true
+collect = "solutions"

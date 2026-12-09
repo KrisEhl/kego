@@ -97,6 +97,7 @@ not-subscriptable = "ignore"
 testpaths = ["tests"]
 # Parallel by default (pytest-xdist). ~3x faster. Disable for debugging with `-n0`.
 addopts = "-n auto"
+markers = ["torch: needs torch (the Pokemon training stack); skipped where it is not installed"]
 
 [tool.ruff]
 line-length = 120

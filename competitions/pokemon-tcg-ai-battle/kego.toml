@@ -29,3 +29,17 @@ eval_opponents = ["random", "rule:zacian", "rule:abomasnow", "rule:dragapult", "
 selfplay_opponents = ["self"]
 replay_buffer_size = 200000   # larger sliding window of recent self-play (less wobble/forgetting)
 train_steps = 100             # fewer optimizer steps to shift wall-clock toward architecture testing
+
+# Fleet jobs (`kego job run <name> [--target <machine>]`). Both register their results
+# themselves: checkpoints go to the model registry, league games to the league runs.
+[jobs.train]
+description = "self-play training; registers checkpoints in the model registry"
+command = "uv run kego train-agent --task pokemon-tcg-ai-battle --agent {agent} --variant {variant} --epochs {epochs} --output {output} {init_flag}"
+defaults = { agent = "mcts", variant = "small192_zacian", epochs = "1", output = "outputs/mcts.pth", init_flag = "" }
+collect = "registry"
+
+[jobs.league]
+description = "round-robin league round between registered agents (read-only ratings by default)"
+command = "uv run kego league --task pokemon-tcg-ai-battle --games {games} --search-count {search_count} --partial-save-every {partial_save_every} {flags}"
+defaults = { games = "200", search_count = "10", partial_save_every = "5000", flags = "--no-write-ratings" }
+collect = "registry"

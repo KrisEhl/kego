@@ -1,4 +1,3 @@
-import contextlib
 import csv
 import importlib.util
 import json
@@ -9,8 +8,6 @@ from pathlib import Path
 
 import numpy as np
 
-from kego.dispatch import DEFAULT_EXCLUDES, dispatch, other_competition_excludes
-from kego.fleet import git_sha, load_fleet, machine_name
 from kego.fleet import repo_root as find_repo_root
 from kego.tracking import create_run, default_tracking_uri, read_ratings
 from kego.tracking import write_ratings as write_registry_ratings
@@ -95,70 +92,6 @@ def auto_league_run_ids(task_name: str, latest: int | None = None) -> list[str]:
         if run.info.run_id not in consumed and has_league_artifacts(client, run.info.run_id)
     ]
     return selected[:latest] if latest is not None else selected
-
-
-def dispatch_league(task_name: str, target: str, args) -> int:
-    from mlflow.tracking import MlflowClient
-
-    repo_root = find_repo_root()
-    fleet_path = repo_root / "fleet.toml"
-    if not fleet_path.exists():
-        print(f"No fleet.toml at {fleet_path}; cannot dispatch --target {target}.")
-        return 1
-    try:
-        machine = load_fleet(fleet_path).machine(target)
-    except KeyError as e:
-        print(f"Error: {e}")
-        return 1
-
-    uri = default_tracking_uri(fleet_path)
-    tags = {
-        "machine": machine.name,
-        "task": task_name,
-        "git_sha": git_sha(repo_root),
-        "dispatched_from": machine_name(),
-        "target": target,
-        "job": "leaderboard",
-        "write_ratings": str(args.write_ratings),
-    }
-    run_id = create_run(uri, experiment=task_name, run_name=f"{machine.name}-{task_name}-leaderboard", tags=tags)
-    if not run_id:
-        print(f"Could not create an MLflow run at {uri}; aborting league dispatch.")
-        return 1
-
-    cmd_args = [
-        "league",
-        "--task",
-        task_name,
-        "--games",
-        str(args.games),
-        "--search-count",
-        str(args.search_count),
-    ]
-    if args.workers is not None:
-        cmd_args += ["--workers", str(args.workers)]
-    if args.debug:
-        cmd_args.append("--debug")
-    if args.cache_dir:
-        cmd_args += ["--cache-dir", args.cache_dir]
-    if args.include_local_mcts:
-        cmd_args.append("--include-local-mcts")
-    cmd_args += ["--partial-save-every", str(args.partial_save_every)]
-    cmd_args += ["--stall-timeout", str(args.stall_timeout)]
-    cmd_args.append("--write-ratings" if args.write_ratings else "--no-write-ratings")
-
-    excludes = DEFAULT_EXCLUDES + other_competition_excludes(repo_root, keep=task_name)
-    print(f"Dispatching league for {task_name} to {machine.name} ({machine.ssh}) — run {run_id}")
-    try:
-        dispatch(machine, cmd_args, run_id=run_id, local_dir=str(repo_root), excludes=excludes)
-    except Exception as e:
-        print(f"Dispatch failed: {e}")
-        with contextlib.suppress(Exception):
-            MlflowClient(tracking_uri=uri).set_terminated(run_id, status="FAILED")
-        return 1
-    print(f"Launched league on {machine.name}. Track run/log metadata in MLflow at: {uri}")
-    print(f"To view remote logs, run:\n  kego logs {machine.name} {run_id}")
-    return 0
 
 
 def run_league_locally(task_name: str, args) -> int:

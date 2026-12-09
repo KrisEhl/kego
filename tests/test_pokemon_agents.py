@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 # Insert cg parent directory and competition directory to Python path
 repo_root = Path(__file__).resolve().parents[1]
 cg_parent = repo_root / "data/pokemon/pokemon-tcg-ai-battle/sample_submission/sample_submission"
@@ -78,6 +80,7 @@ def make_mock_obs(select_dict=None, current_dict=None):
     }
 
 
+@pytest.mark.torch
 def test_agent_deck_loading():
     """Verify that all agents can load their respective decks successfully."""
     from agents.abomasnow import AbomasnowAgent
@@ -113,6 +116,7 @@ def test_agent_deck_loading():
             assert len(lines) == 60, f"Deck file {df} does not contain exactly 60 cards (found {len(lines)})"
 
 
+@pytest.mark.torch
 def test_zacian_agent_yes_no():
     """Verify that YES_NO select type prioritizes YES option."""
     from agents.zacian import ZacianAgent
@@ -162,6 +166,7 @@ def test_zacian_agent_yes_no():
     assert action == [1]  # Should select YES (index 1)
 
 
+@pytest.mark.torch
 def test_zacian_agent_main_priority():
     """Verify that ZacianAgent prioritized Attack > Attach > Play > End."""
     from agents.zacian import ZacianAgent
@@ -259,6 +264,7 @@ def test_zacian_agent_main_priority():
     assert action == [0]
 
 
+@pytest.mark.torch
 def test_abomasnow_agent_scoring():
     """Verify AbomasnowAgent scores PLAY and ATTACH correctly."""
     from agents.abomasnow import AbomasnowAgent
@@ -313,6 +319,7 @@ def test_abomasnow_agent_scoring():
     assert action == [0]  # Should choose PLAY (index 0) over END
 
 
+@pytest.mark.torch
 def test_lucario_agent_scoring():
     """Verify LucarioAgent scores PLAY correctly."""
     from agents.lucario import LucarioAgent

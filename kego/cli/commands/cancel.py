@@ -22,7 +22,7 @@ from kego.fleet import Machine, load_fleet, machine_name
 from kego.fleet import repo_root as find_repo_root
 from kego.pipeline.runner import list_active_ray_jobs, stop_ray_job
 
-_REMOTE_PROCESS_PATTERN = "train-agent|train_agent|kego league|run_league"
+_REMOTE_PROCESS_PATTERN = "train-agent|train_agent|kego league|run_league|kego job run"
 _KILL_GRACE_SECONDS = 10.0
 _KILL_POLL_SECONDS = 0.3
 

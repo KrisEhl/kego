@@ -1,0 +1,13 @@
+# kego.toml for a training challenge: jobs train models that register themselves in the
+# MLflow model registry (and rank them, e.g. in a league). `kego job run train` runs here;
+# add `--target <machine>` to run on a fleet machine (fleet.toml).
+
+[competition]
+slug = "{task}"
+
+[jobs.train]
+description = "train and register a model"
+# TODO: your training entry point; it registers checkpoints itself.
+command = "uv run python train.py --epochs {epochs} --seed {seed}"
+defaults = { epochs = "100" }
+collect = "registry"
