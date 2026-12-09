@@ -1,16 +1,17 @@
-"""Iterated local search for long programs: GPU lateral-rebuild kicks, then the engine's walk.
+"""GPU lateral rebuilds for long programs: inside the engine's walk, and as kicks before it.
 
 The walk converges on long programs: no move it knows shortens them. A *lateral rebuild* replaces a
 value X, and the values only X needs, by ``X = A op B`` where A and B are each at most two
 instructions from the rest of the set. The two-step set holds ~1e8 values, so for most X some pair
-works in at most five instructions; when X's exclusive support is at least that large the rebuild
-saves instructions or, at equal cost, moves the program to a structure the walk cannot reach on its
-own. The join over ~1e8 x 6 partner candidates runs on the GPU (sort + searchsorted).
+works in at most five instructions. The join over ~1e8 x 6 partner candidates runs on the GPU
+(torch: sort + searchsorted), in ``rebuild_server.py`` for the engine's walk (``--gpu-walk-share``)
+and in this process for kicks (``--kicks``) applied before the walk.
 
-Each round kicks every selected puzzle's best program with a few random rebuilds, lets the engine walk
-every kicked program (as a seed it fits into the registers), and keeps validated gains.
+On 64 long programs with 60 s walks: plain walk 17 saved; GPU moves at 30% of the walk 36 and 38;
+at 50% 32; 15 kicks before the walk 18 (and kicks plus GPU moves 17). So the default is GPU moves
+in the walk and no kicks.
 
-uv run --extra gpu python kick.py --seconds 60 --kicks 5 --min-length 150
+uv run --extra gpu python kick.py --seconds 60 --gpu-walk-share 0.3 --min-length 150
 """
 
 from __future__ import annotations
@@ -310,24 +311,27 @@ def kick(
             return graph, saved, kicked
 
 
-def task_line(puzzle: Puzzle, program: list, seed_program: list) -> str:
-    return json.dumps(
-        {
-            "id": puzzle.puzzle_id,
-            "starting_values": list(puzzle.starting_values),
-            "targets": list(puzzle.targets),
-            "value_limit": puzzle.value_limit,
-            "registers": puzzle.registers,
-            "program": program,
-            "seed_program": seed_program,
-        }
-    )
+def task_line(puzzle: Puzzle, program: list, seed_program: list | None) -> str:
+    """An engine task; without a seed program the walk starts from ``program`` itself."""
+    task = {
+        "id": puzzle.puzzle_id,
+        "starting_values": list(puzzle.starting_values),
+        "targets": list(puzzle.targets),
+        "value_limit": puzzle.value_limit,
+        "registers": puzzle.registers,
+        "program": program,
+    }
+    if seed_program is not None:
+        task["seed_program"] = seed_program
+    return json.dumps(task)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=60.0, help="engine walk per kicked program")
-    parser.add_argument("--kicks", type=int, default=15, help="equal-cost rebuilds per program and round")
+    parser.add_argument(
+        "--kicks", type=int, default=0, help="equal-cost rebuilds per program and round (0: walk the stored program)"
+    )
     parser.add_argument("--min-length", type=int, default=150, help="only programs at least this long")
     parser.add_argument("--min-support", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1)
@@ -337,7 +341,7 @@ def main() -> None:
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent kicks per GPU")
     parser.add_argument("--variants", type=int, default=1, help="kicked versions per program; the shortest is walked")
     parser.add_argument(
-        "--gpu-walk-share", type=float, default=0.0, help="share of the walk spent on GPU rebuild moves (0: none)"
+        "--gpu-walk-share", type=float, default=0.3, help="share of the walk spent on GPU rebuild moves (0: none)"
     )
     arguments = parser.parse_args()
 
@@ -364,8 +368,10 @@ def main() -> None:
         flush=True,
     )
 
-    def kick_one(index_and_puzzle: tuple[int, Puzzle]) -> tuple[Puzzle, list, int, int]:
+    def kick_one(index_and_puzzle: tuple[int, Puzzle]) -> tuple[Puzzle, list | None, int, int]:
         index, puzzle = index_and_puzzle
+        if arguments.kicks == 0:
+            return puzzle, None, 0, 0  # walk the stored program itself
         rebuilder = LateralRebuilder(devices[index % len(devices)])
         generator = random.Random(arguments.seed * 1_000_003 + index)
         variants = []
@@ -385,7 +391,9 @@ def main() -> None:
                 handle.write(task_line(puzzle, best[puzzle.puzzle_id]["program"], seed_program) + "\n")
         command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
         command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed)]
-        command += ["--threads", str(arguments.threads), "--walk-from-seed", "true"]
+        command += ["--threads", str(arguments.threads)]
+        if arguments.kicks > 0:
+            command += ["--walk-from-seed", "true"]
         if server is not None:
             command += ["--gpu-socket", str(path_socket), "--gpu-share", str(arguments.gpu_walk_share)]
         return subprocess.Popen(command), path_results

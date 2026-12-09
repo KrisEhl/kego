@@ -15,9 +15,9 @@ defaults = { seconds = "10", engine_flags = "--size-exponent 2" }
 repeat = true
 collect = "solutions"
 
-[jobs.kick]
-description = "GPU lateral-rebuild kicks, then the engine's walk, on long programs (needs a GPU machine)"
-command = "uv run --extra gpu python kick.py --seconds {seconds} --kicks {kicks} --min-length {min_length} --seed {seed} {kick_flags}"
-defaults = { seconds = "60", kicks = "15", min_length = "150", kick_flags = "" }
+[jobs.gpu-walk]
+description = "Engine walk on long programs with GPU lateral-rebuild moves inside it (needs a GPU machine)"
+command = "uv run --extra gpu python kick.py --seconds {seconds} --kicks {kicks} --gpu-walk-share {gpu_walk_share} --min-length {min_length} --seed {seed} {kick_flags}"
+defaults = { seconds = "60", kicks = "0", gpu_walk_share = "0.3", min_length = "150", kick_flags = "" }
 repeat = true
 collect = "solutions"
