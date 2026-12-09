@@ -97,6 +97,8 @@ pub struct Settings {
     /// Build the scratch, windowed and beam seeds even when an input program is given. They
     /// rarely beat a searched input and cost seconds on large puzzles.
     pub seeds_with_input: bool,
+    /// Start the walk from the best constructed seed even when an input program is given.
+    pub walk_from_seed: bool,
     /// When set, every swap on a register-checked program is undone if the program its derivations
     /// give in the last fitting order needs more than `registers + margin` registers.
     pub walk_register_gate: Option<usize>,
@@ -171,6 +173,7 @@ impl Default for Settings {
             walk_register_check_every: 100,
             walk_register_check_min: 8,
             seeds_with_input: false,
+            walk_from_seed: false,
             walk_register_gate: None,
             window_share: 0.0,
             window_size: (30, 50),
@@ -1405,6 +1408,9 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         .map(|(_, nodes)| nodes.clone());
     let mut best_seed: Option<(Vec<(Value, Definition)>, usize, f64)> = None;
     for (label, nodes) in seeds {
+        if settings.walk_from_seed && label == "input" {
+            continue;
+        }
         let (peak, objective) = evaluate(&problem, settings, &nodes, &mut random);
         if debug {
             eprintln!(
@@ -1436,7 +1442,9 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     if settings.triple_walk_share > 0.0 {
         // The input program is known to fit the registers; prefer it unless a seed is shorter.
         let (walk_seed, reference_order) = match &input_nodes {
-            Some(nodes) if nodes.len() <= seed_nodes.len() => (nodes.clone(), replayed.as_deref()),
+            Some(nodes) if nodes.len() <= seed_nodes.len() && !settings.walk_from_seed => {
+                (nodes.clone(), replayed.as_deref())
+            }
             _ => (seed_nodes.clone(), None),
         };
         let (nodes, iterations) = triple_walk(

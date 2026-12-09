@@ -60,6 +60,9 @@ fn parse_arguments() -> Arguments {
             "--seed" => arguments.seed = value.parse().expect("--seed"),
             "--threads" => arguments.threads = value.parse().expect("--threads"),
             "--size-exponent" => arguments.size_exponent = value.parse().expect("--size-exponent"),
+            "--walk-from-seed" => {
+                arguments.settings.walk_from_seed = value.parse().expect("--walk-from-seed")
+            }
             "--all-seeds" => {
                 arguments.settings.seeds_with_input = value.parse().expect("--all-seeds")
             }
