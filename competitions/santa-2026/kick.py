@@ -325,7 +325,7 @@ def task_line(puzzle: Puzzle, program: list, seed_program: list) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=60.0, help="engine walk per kicked program")
-    parser.add_argument("--kicks", type=int, default=5, help="equal-cost rebuilds per program and round")
+    parser.add_argument("--kicks", type=int, default=15, help="equal-cost rebuilds per program and round")
     parser.add_argument("--min-length", type=int, default=150, help="only programs at least this long")
     parser.add_argument("--min-support", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1)
