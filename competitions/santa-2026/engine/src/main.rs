@@ -141,6 +141,17 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.walk_register_check_min =
                     value.parse().expect("--walk-register-check-min")
             }
+            "--walk-register-anneal" => {
+                arguments.settings.walk_register_anneal =
+                    value.parse().expect("--walk-register-anneal")
+            }
+            "--walk-register-gate" => {
+                arguments.settings.walk_register_gate = if value == "off" {
+                    None
+                } else {
+                    Some(value.parse().expect("--walk-register-gate margin or off"))
+                }
+            }
             "--walk-slack" => arguments.settings.walk_slack = value.parse().expect("--walk-slack"),
             "--max-removed" => {
                 arguments.settings.max_removed = value.parse().expect("--max-removed")

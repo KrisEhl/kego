@@ -96,6 +96,9 @@ pub struct Settings {
     /// Build the scratch, windowed and beam seeds even when an input program is given. They
     /// rarely beat a searched input and cost seconds on large puzzles.
     pub seeds_with_input: bool,
+    /// When set, every swap on a register-checked program is undone if the program its derivations
+    /// give in the last fitting order needs more than `registers + margin` registers.
+    pub walk_register_gate: Option<usize>,
     /// Order-annealing moves of a register check.
     pub walk_register_anneal: usize,
 }
@@ -159,6 +162,7 @@ impl Default for Settings {
             walk_register_check_every: 100,
             walk_register_check_min: 8,
             seeds_with_input: false,
+            walk_register_gate: None,
             walk_register_anneal: 4_000,
         }
     }
@@ -1089,6 +1093,8 @@ fn triple_walk(
     let mut rebuilds = 0u64;
     let mut register_failures = 0u64;
     let mut failed_cost = usize::MAX;
+    let mut gate_checks = 0u64;
+    let mut gate_rejections = 0u64;
     loop {
         if iterations & 63 == 0 {
             let elapsed = started.elapsed().as_secs_f64();
@@ -1207,21 +1213,43 @@ fn triple_walk(
         for index in (1..removal.len()).rev() {
             removal.swap(index, random.below(index + 1));
         }
-        let mut removed = 0;
+        let mut removed_values: Vec<Value> = Vec::new();
         for &value in &removal {
             if set.contains(value) && set.closure_without(value) {
                 set.remove(value);
-                removed += 1;
+                removed_values.push(value);
                 if !settings.walk_greedy_prune {
                     break;
                 }
             }
         }
-        if removed == 0 {
-            if set.cost() > best_cost + settings.walk_slack || random.unit() >= up_probability {
+        let removed = removed_values.len();
+        if removed == 0
+            && (set.cost() > best_cost + settings.walk_slack || random.unit() >= up_probability)
+        {
+            set.remove(w);
+            continue;
+        }
+        if let (true, Some(margin)) = (check_registers, settings.walk_register_gate) {
+            gate_checks += 1;
+            let peak = guided_nodes(&mut set, &positions)
+                .map(|nodes| {
+                    let graph = Graph::new(&nodes, &problem.starting_values);
+                    let identity: Vec<usize> = (0..nodes.len()).collect();
+                    graph.peak(&identity)
+                })
+                .unwrap_or(usize::MAX);
+            if peak > problem.registers + margin {
+                gate_rejections += 1;
+                for &value in removed_values.iter().rev() {
+                    set.enumerate(value);
+                    set.add(value);
+                }
                 set.remove(w);
                 continue;
             }
+        }
+        if removed == 0 {
             ups += 1;
             changes_since_check += 1;
         } else {
@@ -1255,7 +1283,7 @@ fn triple_walk(
     }
     if std::env::var_os("ELF_DEBUG").is_some() {
         eprintln!(
-            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}",
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}",
             task.id,
             set.cost(),
             set.full_closures,
