@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elf Calculator Research Log</title>
+<meta name="claude:search" content="A research log for a program-length optimisation search: every idea tried or planned, with an id, its sources, a status stamp and the measured result, and a note on why it worked or did not. Laid out like a Swiss timetable with large hanging ids, a benchmark bar chart and filters by status. Also an experiment register, lab notebook or idea tracker.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering lab register, dense and exact
+   IDEA a Swiss timetable: ids hang in a wide left column like departure times, status as a stamped code
+   PICTURE the controlled benchmark as bars with spread whiskers, beside a tally of statuses
+   COLOUR white ground, black ink, signal red for what is being tested now, one grey
+   TYPE Archivo wide 800 for ids and titles, Archivo for text
+   LAYOUT title and finding across the top, chart and tally side by side, then the register; one column on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e0e0e);--ink:light-dark(#111111,#f2f2f2);--grey:light-dark(#6b6b6b,#a3a3a3);--rule:light-dark(#d9d9d9,#2e2e2e);--red:#e4002b;--soft:light-dark(#f4f4f4,#181818)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+a{color:inherit;text-decoration-color:var(--red);text-underline-offset:3px}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{border-top:10px solid var(--ink)}
+h1{font-stretch:112%;font-weight:800;font-size:clamp(34px,5vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance}
+.lede{font-size:18px;max-width:70ch;margin:0}
+.lede b{font-weight:700}
+.top{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);margin-top:28px;align-items:start}
+h2{font-stretch:112%;font-weight:800;font-size:22px;line-height:1.15;margin:0 0 6px}
+.note{color:var(--grey);font-size:14px;margin:6px 0 0}
+.bars{display:grid;gap:10px;margin-top:14px}
+.bar{display:grid;grid-template-columns:minmax(8em,15em) minmax(0,1fr) 6.5em;gap:12px;align-items:center}
+.bar .lab{font-size:15px}
+.track{position:relative;height:26px;background:var(--soft)}
+.fill{position:absolute;inset:0 auto 0 0;background:var(--ink)}
+.fill.key{background:var(--red)}
+.whisk{position:absolute;top:50%;height:2px;background:var(--grey);transform:translateY(-50%)}
+.pending .track{background:repeating-linear-gradient(135deg,var(--soft) 0 8px,transparent 8px 16px);outline:1px dashed var(--rule)}
+.val{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:700}
+.pending .val{font-weight:400;color:var(--grey)}
+.tally{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
+.tally button{all:unset;cursor:pointer;display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:10px 12px;border:1px solid var(--rule);min-height:44px}
+.tally button:focus-visible,.chips button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.tally button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.tally .n{font-stretch:112%;font-weight:800;font-size:30px;font-variant-numeric:tabular-nums}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 18px}
+.controls input{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--grey);background:var(--bg);color:var(--ink);width:min(100%,340px);min-height:44px}
+.controls input:focus{outline:3px solid var(--red);outline-offset:1px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{font:inherit;font-size:14px;padding:8px 12px;min-height:44px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.count{color:var(--grey);font-size:14px}
+.reg{border-top:3px solid var(--ink)}
+.row{display:grid;grid-template-columns:5.5em minmax(0,1fr) minmax(0,1.15fr);gap:clamp(12px,2.5vw,32px);padding:18px 0;border-bottom:1px solid var(--rule)}
+.id{font-stretch:125%;font-weight:800;font-size:30px;line-height:1;font-variant-numeric:tabular-nums}
+.idea h3{font-size:18px;line-height:1.3;margin:0 0 6px;font-weight:700}
+.meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:14px;color:var(--grey)}
+.stamp{display:inline-block;font-size:13px;font-weight:700;padding:2px 8px;border:2px solid currentColor;line-height:1.4;white-space:nowrap}
+.s-worked{color:var(--ink);background:var(--soft)}
+.s-failed{color:var(--grey)}
+.s-mixed{color:var(--ink)}
+.s-testing{color:#fff;background:var(--red);border-color:var(--red)}
+.s-planned{color:var(--grey);border-style:dashed}
+.s-had{color:var(--grey)}
+.refs{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
+.refs li{margin:2px 0}
+.res p{margin:0 0 6px}
+.res .k{font-weight:700}
+.why{color:var(--ink)}
+.why::before{content:"Why: ";font-weight:700}
+.empty{padding:28px 0;color:var(--grey)}
+footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr);gap:8px}.id{font-size:24px}.bar{grid-template-columns:minmax(0,1fr) 5.5em}.bar .track{grid-column:1/-1;grid-row:2}}
+@media(prefers-reduced-motion:no-preference){.fill{transition:width .6s ease}}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1>Elf Calculator research log</h1>
+<p class="lede" id="lede">Every idea we tried or plan to try, with its sources, what it measured and why it worked or did not. <b>So far the clear winner is GPU rebuild moves inside the walk:</b> on 128 long programs over three seeds they saved 35.7 instructions where the plain walk saved 19.3.</p>
+<div class="top">
+<section aria-labelledby="bench-h">
+<h2 id="bench-h">Controlled benchmark: the walk saves more with GPU moves</h2>
+<div class="bars" id="bench"></div>
+<p class="note" id="bench-note"></p>
+</section>
+<section aria-labelledby="tally-h">
+<h2 id="tally-h">Ideas by status</h2>
+<div class="tally" id="tally"></div>
+<p class="note">Pick a status to filter the register below.</p>
+</section>
+</div>
+</div>
+</header>
+
+<main class="band" style="padding-top:0">
+<div class="wrap">
+<div class="controls">
+<input id="q" type="search" placeholder="Search ideas, sources, numbers" aria-label="Search the register">
+<div class="chips" id="chips"></div>
+<span class="count" id="count"></span>
+</div>
+<div class="reg" id="reg"></div>
+</div>
+</main>
+
+<footer class="band">
+<div class="wrap" id="foot"></div>
+</footer>
+
+<script>
+{
+const UPDATED = "9 Dec 2026, 16:40";
+const BENCH_NOTE = "128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
+const BENCH = [
+  {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
+  {label: "GPU moves 30%, 1M sample", mean: 35.7, runs: [35, 35, 37], key: true},
+  {label: "+ Horner and factor-offset shapes", pending: true},
+  {label: "+ 50 ms per GPU request", pending: true},
+  {label: "+ 150 ms per GPU request", pending: true},
+];
+const STATUSES = [
+  ["worked", "Worked"], ["mixed", "Mixed"], ["testing", "Testing"],
+  ["failed", "Failed"], ["planned", "Planned"], ["had", "Already had"],
+];
+const ENTRIES = [
+  {id: "R01", title: "Beam-search seeds built from dictionaries of useful values", area: "Construction", status: "worked",
+   refs: [["Bos & Coster style addition-sequence heuristics (addchain)", "https://github.com/bonedaddy/addchain"]],
+   result: "Cut the total by 11% against the greedy seeds.", why: "Many targets share intermediate values; a beam keeps several partial value sets alive instead of committing to the first."},
+  {id: "R02", title: "Triple walk: a value set held together by sums and products", area: "Local search", status: "worked",
+   refs: [["Public notebook: Santa 2026 Triwalk Live Annealing (same idea, independently)", "https://www.kaggle.com/code/goodpjw2008/santa-2026-triwalk-live-annealing-lb-125-012"]],
+   result: "Four passes at 10 s per puzzle saved 4,566: 2,090, 1,329, 703, then 444.", why: "Working on the set of values, not on instructions, makes swaps and rebuilds cheap and keeps every state valid."},
+  {id: "R03", title: "Register-aware walk: check the 48-register fit during the walk", area: "Registers", status: "worked",
+   refs: [], result: "Part of the 146,790 submission (8 Dec).", why: "Without it, long programs drift into value sets that cannot be scheduled and are thrown away at the end."},
+  {id: "R04", title: "Hidden bases: give the beam constructor shared helper values", area: "Construction", status: "failed",
+   refs: [], result: "On 8 large puzzles: 5 seeds longer, 2 unchanged, 1 shorter by 2. Reverted.", why: "A base built from two targets costs more instructions than it saves them."},
+  {id: "R05", title: "Database of paths per puzzle: every value any walk built, then an exact cover", area: "Recombination", status: "failed",
+   refs: [], result: "Puzzles 0817 and 0268: 626 and 743 distinct values from our program plus 8 fresh walks; after 2 minutes the solver's best was exactly our program (177, 230).", why: "Fresh walks were much worse (189 to 237), so they added values that do not help. A global table cannot work: every puzzle starts from different values up to about 10^15."},
+  {id: "R06", title: "Recombine near-best programs: pool the final sets of 8 walks, solve exactly", area: "Recombination", status: "mixed",
+   refs: [], result: "Pooled sets 1 to 4 below the best single walk on 3 of 4 puzzles: 0268 224 (fitted to 223), 0819 251, 0373 239. Only 0268 fits 48 registers; the others need 51 to 62.", why: "The exact solver ignores the register limit, and the walk cannot squeeze 51+ registers back to 48. Unlocking them is R23."},
+  {id: "R07", title: "Lift the register limit (48 → 250) to see what it costs", area: "Registers", status: "mixed",
+   refs: [], result: "0268 went 228 → 222; the other puzzles within 2.", why: "With a plain walk the limit costs little; it bites on recombined and near-miss sets (R06), where the shorter set exists but does not fit."},
+  {id: "R08", title: "Lateral rebuild only when it strictly saves", area: "GPU rebuild", status: "failed",
+   refs: [["Public notebook: GPU D2 Lateral Rebuild (Nagi)", "https://www.kaggle.com/code/nagendraadisesha/santa-2026-gpu-d2-lateral-rebuild-lb-125-190"]],
+   result: "1 instruction over 8 large puzzles.", why: "Once targets are excluded, few values have six or more instructions that exist only for them, so a five-instruction rebuild rarely wins outright."},
+  {id: "R09", title: "GPU kicks: random equal-cost rebuilds, then walk", area: "GPU rebuild", status: "mixed",
+   refs: [], result: "15 kicks saved 40 and 43 against 26 for a plain walk on fresh programs; later rounds 18 against 17. Two kicked variants per program: 14. Kicks plus in-walk GPU moves: 17.", why: "Kicks help a walk escape once; on programs already kicked a few times there is little left to escape to."},
+  {id: "R10", title: "GPU rebuild as a move inside the walk", area: "GPU rebuild", status: "worked",
+   refs: [["Public notebook: Deep Rebuild Annealing (same move on their GPU)", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
+   result: "30% of walk time: 36 and 38 against 17 (64 programs); benchmark 35.7 ± 1.2 against 19.3 ± 6.5 (128 programs, 3 seeds). 50% of walk time: 32 and 12; two 30 s walks: 24.", why: "Thousands of equal-cost restructurings per program, each judged by the walk's own acceptance rule; 30% leaves the CPU moves enough time to use them."},
+  {id: "R11", title: "Cache one two-step set per walk instead of one per request", area: "GPU speed", status: "failed",
+   refs: [], result: "Found 0 of 91 rebuilds.", why: "The cached set contains values built from the very instructions a request removes, so the cheapest candidates were all invalid."},
+  {id: "R12", title: "Sample the two-step set while building it", area: "GPU speed", status: "failed",
+   refs: [], result: "Found 7 of 31 rebuilds at a 4M sample (full set: 31).", why: "Both halves of a pair must survive the sample, so pairs are lost roughly quadratically."},
+  {id: "R13", title: "One sort for the build; sample only the join's left operands", area: "GPU speed", status: "testing",
+   refs: [], result: "Request 88 → 53 ms; finds 27 of the 31 rebuilds of a full join. Walk: 29 then 11 in two single runs (full join: 17).", why: "The partner is still looked up in the whole set, so only one half of each pair is sampled. Benchmark R10 uses it."},
+  {id: "R14", title: "Horner-chain rebuilds: X = ((V op b) op a)", area: "GPU rebuild", status: "testing",
+   refs: [["Public notebook: Deep Rebuild Annealing", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"], ["Public notebook: Cross Cone Cascade (xinzex)", "https://www.kaggle.com/code/xinzex/santa-2026-cross-cone-cascade-lb-125-061"]],
+   result: "Found a rebuild on 27 of 40 real requests, cheaper than the join's best on 3. One walk run: 22 against 11.", why: "Reaches values the (2,2) join cannot: three steps out through set members. Awaiting the 3-seed benchmark."},
+  {id: "R15", title: "Factor-offset rebuilds: X ± r = A × B", area: "GPU rebuild", status: "testing",
+   refs: [["Public notebook: HYPERWALK Pollard-Rho", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
+   result: "Measured together with R12.", why: "A product of two one-step values is three steps from the set, so the join misses it; a vectorised divisibility test finds it."},
+  {id: "R16", title: "Bloom filter in place of sorting the two-step set", area: "GPU speed", status: "testing",
+   refs: [["Public notebook: Deep Rebuild Annealing", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
+   result: "Finds every rebuild the exact join finds (tested). Walk single runs: 11 alone, 8 with R12.", why: "Removes the sort that takes most of a request; false hits are rejected by the exact derivation. Not yet faster in the walk."},
+  {id: "R17", title: "Request speed: does a faster GPU request save more?", area: "GPU speed", status: "testing",
+   refs: [], result: "Benchmark arms with 50 and 150 ms added per request are running.", why: "Decides whether hand-written kernels and 32-bit arithmetic are worth building."},
+  {id: "R18", title: "Walk the most recently changed programs first", area: "Scheduling", status: "planned",
+   refs: [["Public notebook: Cut & Regrow", "https://www.kaggle.com/code/leoprovorov/cut-regrow-value-set-search-santa-2026"], ["Public notebook: Deep Rebuild Annealing (search logs)", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
+   result: "Built (store records change times, kick.py --fresh-hours); not measured.", why: "Public logs: a just-changed program gave about 9× more per search hour than a stable one."},
+  {id: "R19", title: "Annealing that heats then cools (grow probability 2% → 0.05%)", area: "Local search", status: "had",
+   refs: [["Public notebook: HYPERWALK", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
+   result: "Our walk already uses the same schedule.", why: "Nothing to add."},
+  {id: "R20", title: "Stronger register check (4× the anneal effort per check)", area: "Registers", status: "failed",
+   refs: [], result: "Failed checks on 10 long programs: 18% to 100%, about 45% on average; with 4× effort no consistent change (worst 100% → 68%, others worse).", why: "Each check gets slower, so the walk makes fewer of them; the shortage is partly real, not only a weak scheduler."},
+  {id: "R21", title: "Frontier store: public programs plus ours, then our search", area: "Benchmark", status: "mixed",
+   refs: [["Public notebook: Beam-Dict Open Frontier (programs)", "https://www.kaggle.com/code/sefacicek46/santa-2026-beam-dict-open-frontier-lb-124-917"]],
+   result: "124,917 at once; our first round over about 340 long programs saved 1 (→ 124,916). Ours are shorter on none of the 1,000 puzzles, equal on 136.", why: "The frontier is converged; public logs report a few instructions per machine hour there. Our main store stays ours."},
+  {id: "R22", title: "CPU passes over the short programs on laptops", area: "Scheduling", status: "worked",
+   refs: [], result: "First pass over 563 programs under 150 instructions: 146 saved in 13 min. Kaggle 144,545 (9 Dec 15:16).", why: "The GPU walk only touches 150+; short programs had no compute at all."},
+  {id: "R23", title: "Exact rescheduling of near-miss value sets, with rematerialization", area: "Registers", status: "planned",
+   refs: [["Castañeda Lozano et al., Combinatorial Register Allocation and Instruction Scheduling", "https://arxiv.org/abs/1804.02452"], ["Survey on combinatorial register allocation and scheduling", "https://ar5iv.labs.arxiv.org/html/1409.7628"]],
+   result: "Not started.", why: "Compilers fit blocks of hundreds of instructions exactly with constraint solvers; our walk discards about 45% of its checks and the public has shorter sets that do not fit 48 registers."},
+  {id: "R24", title: "Penalise register overflow and missing targets instead of rejecting", area: "Local search", status: "planned",
+   refs: [["Schkufza, Sharma, Aiken: Stochastic Superoptimization (STOKE)", "https://arxiv.org/abs/1211.0557"]],
+   result: "Not started.", why: "STOKE crosses barriers by walking through incorrect programs at a cost; our walk backtracks on every failed check."},
+  {id: "R25", title: "Adaptive move selection per program", area: "Local search", status: "planned",
+   refs: [["Learning to superoptimize programs", "https://arxiv.org/abs/1611.01787"]],
+   result: "Not started.", why: "The move mix is fixed; shifting probability to the moves that currently pay off usually beats a fixed mix."},
+  {id: "R26", title: "Pick shared helper values by their benefit to all targets (Hcub)", area: "Construction", status: "planned",
+   refs: [["Voronenko & Püschel: Multiplierless Multiple Constant Multiplication (SPIRAL)", "https://spiral.ece.cmu.edu/mcm/gen.html"], ["Thong: exact distance tests H3 / H4", "https://www.ece.mcmaster.ca/~nicola/thesis/jason_masc_2009.pdf"]],
+   result: "Not started.", why: "Our rebuilds serve one value at a time; a value that shortens several targets at once is what MCM heuristics look for."},
+  {id: "R27", title: "Exact solves of small windows on short programs", area: "Exact", status: "planned",
+   refs: [["Towards MCM at minimal hardware cost (exact ILP)", "https://arxiv.org/abs/2210.02742"], ["Lopes, Aksoy et al.: optimal MCM with pseudo-Boolean SAT", "https://arxiv.org/abs/1011.2685"]],
+   result: "Not started.", why: "Exact MCM methods handle a dozen values; a window of 8 to 12 values on a short program is that size."},
+  {id: "R28", title: "Per-puzzle lower bounds to spend compute where headroom is", area: "Scheduling", status: "planned",
+   refs: [["Improved algorithms for integer complexity", "https://arxiv.org/abs/2308.10301"], ["Public notebook: HYPERWALK (48-register counting floor)", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
+   result: "Not started.", why: "Puzzles at their bound cannot improve; compute there is wasted."},
+];
+
+const escape = text => String(text).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const statusName = Object.fromEntries(STATUSES);
+let filter = "";
+
+const scale = Math.max(...BENCH.filter(b => !b.pending).flatMap(b => b.runs)) * 1.1;
+document.getElementById("bench").innerHTML = BENCH.map(b => b.pending
+  ? `<div class="bar pending"><span class="lab">${escape(b.label)}</span><div class="track"></div><span class="val">running</span></div>`
+  : `<div class="bar"><span class="lab">${escape(b.label)}</span><div class="track"><div class="fill${b.key ? " key" : ""}" style="width:${(100 * b.mean / scale).toFixed(1)}%"></div><div class="whisk" style="left:${(100 * Math.min(...b.runs) / scale).toFixed(1)}%;width:${(100 * (Math.max(...b.runs) - Math.min(...b.runs)) / scale).toFixed(1)}%"></div></div><span class="val">${b.mean.toFixed(1)}</span></div>`).join("");
+document.getElementById("bench-note").textContent = BENCH_NOTE;
+document.getElementById("foot").textContent = `Updated ${UPDATED}. ${ENTRIES.length} ideas. Public notebook links point to the version we read; numbers are ours unless the row says otherwise.`;
+
+const query = document.getElementById("q");
+function render() {
+  const words = query.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = ENTRIES.filter(e => (!filter || e.status === filter) &&
+    words.every(w => [e.id, e.title, e.area, e.result, e.why, ...e.refs.map(r => r[0])].join(" ").toLowerCase().includes(w)));
+  document.getElementById("reg").innerHTML = shown.length ? shown.map(e => `
+    <article class="row" id="${escape(e.id)}">
+      <div class="id">${escape(e.id)}</div>
+      <div class="idea"><h3>${escape(e.title)}</h3>
+        <div class="meta"><span class="stamp s-${escape(e.status)}">${escape(statusName[e.status])}</span><span>${escape(e.area)}</span></div>
+        ${e.refs.length ? `<ul class="refs">${e.refs.map(r => `<li><a href="${escape(r[1])}">${escape(r[0])}</a></li>`).join("")}</ul>` : `<ul class="refs"><li>Our own idea</li></ul>`}
+      </div>
+      <div class="res"><p><span class="k">Result: </span>${escape(e.result)}</p><p class="why">${escape(e.why)}</p></div>
+    </article>`).join("") : `<p class="empty">No idea matches this search.</p>`;
+  document.getElementById("count").textContent = `${shown.length} of ${ENTRIES.length}`;
+  for (const button of document.querySelectorAll("[data-status]")) button.setAttribute("aria-pressed", String(button.dataset.status === filter));
+}
+const counts = Object.fromEntries(STATUSES.map(([key]) => [key, ENTRIES.filter(e => e.status === key).length]));
+document.getElementById("tally").innerHTML = STATUSES.map(([key, name]) => `<button data-status="${key}" aria-pressed="false"><span>${name}</span><span class="n">${counts[key]}</span></button>`).join("");
+document.getElementById("chips").innerHTML = `<button data-status="" aria-pressed="true">All</button>` + STATUSES.map(([key, name]) => `<button data-status="${key}" aria-pressed="false">${name}</button>`).join("");
+for (const button of document.querySelectorAll("[data-status]")) button.addEventListener("click", () => { filter = filter === button.dataset.status ? "" : button.dataset.status; render(); });
+query.addEventListener("input", render);
+render();
+}
+</script>
+</body>
+</html>
