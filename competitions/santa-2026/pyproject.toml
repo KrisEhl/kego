@@ -8,5 +8,10 @@ dependencies = [
     "kego",
 ]
 
+[project.optional-dependencies]
+gpu = [
+    "torch>=2.12.0",
+]
+
 [tool.uv.sources]
 kego = { workspace = true }

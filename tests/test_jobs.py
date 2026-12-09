@@ -23,6 +23,7 @@ def test_both_challenges_declare_jobs():
     santa = load_jobs(SANTA)
     pokemon = load_jobs(POKEMON)
     assert santa["crunch"].collect == "solutions" and santa["crunch"].repeat
+    assert santa["kick"].render({}, seed=3)[:4] == ["uv", "run", "--extra", "gpu"]
     assert {"train", "league"} <= set(pokemon)
     assert all(job.collect == "registry" for job in pokemon.values())
 

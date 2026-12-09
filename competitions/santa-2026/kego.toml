@@ -14,3 +14,10 @@ command = "uv run python improve.py --seconds {seconds} --seed {seed} {engine_fl
 defaults = { seconds = "10", engine_flags = "--size-exponent 2" }
 repeat = true
 collect = "solutions"
+
+[jobs.kick]
+description = "GPU lateral-rebuild kicks, then the engine's walk, on long programs (needs a GPU machine)"
+command = "uv run --extra gpu python kick.py --seconds {seconds} --kicks {kicks} --min-length {min_length} --seed {seed}"
+defaults = { seconds = "60", kicks = "5", min_length = "150" }
+repeat = true
+collect = "solutions"

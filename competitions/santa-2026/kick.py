@@ -1,0 +1,396 @@
+"""Iterated local search for long programs: GPU lateral-rebuild kicks, then the engine's walk.
+
+The walk converges on long programs: no move it knows shortens them. A *lateral rebuild* replaces a
+value X, and the values only X needs, by ``X = A op B`` where A and B are each at most two
+instructions from the rest of the set. The two-step set holds ~1e8 values, so for most X some pair
+works in at most five instructions; when X's exclusive support is at least that large the rebuild
+saves instructions or, at equal cost, moves the program to a structure the walk cannot reach on its
+own. The join over ~1e8 x 6 partner candidates runs on the GPU (sort + searchsorted).
+
+Each round kicks every selected puzzle's best program with a few random rebuilds, lets the engine walk
+every kicked program (as a seed it fits into the registers), and keeps validated gains.
+
+uv run --extra gpu python kick.py --seconds 60 --kicks 5 --min-length 150
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import torch
+from calculator import InvalidProgramError, apply_operator
+from improve import PATH_BINARY, build_engine
+from puzzles import Puzzle
+from store import PATH_OUTPUTS, load_set, offer, save, total_score
+
+OPERATORS = ("+", "-", "*", "/")
+Definition = tuple[str, int, int]
+# Values (and sums of two) must fit in int64 on the GPU.
+LARGEST_GPU_LIMIT = 2**62
+# Candidate rows of the join processed per GPU chunk.
+JOIN_CHUNK = 1 << 24
+
+
+@dataclass
+class ValueGraph:
+    """A program as values and one definition each (``value = left op right``)."""
+
+    puzzle: Puzzle
+    definitions: dict[int, Definition] = field(default_factory=dict)
+
+    @classmethod
+    def from_program(cls, puzzle: Puzzle, program: list) -> ValueGraph:
+        registers: list[int | None] = [None] * puzzle.registers
+        for index, value in enumerate(puzzle.starting_values):
+            registers[index] = value
+        graph = cls(puzzle)
+        for operator, left, right, destination in program:
+            value_left, value_right = registers[left], registers[right]
+            assert value_left is not None and value_right is not None, "the stored program is valid"
+            value = apply_operator(operator, value_left, value_right)
+            assert value is not None, "the stored program is valid"
+            graph.definitions.setdefault(value, (operator, value_left, value_right))
+            registers[destination] = value
+        graph.prune()
+        return graph
+
+    @property
+    def starts(self) -> set[int]:
+        return set(self.puzzle.starting_values)
+
+    def order(self) -> list[int]:
+        """Values the targets need, in dependency order."""
+        starts, seen, ordered = self.starts, set(), []
+        for target in self.puzzle.targets:
+            stack = [(target, False)]
+            while stack:
+                value, expanded = stack.pop()
+                if expanded:
+                    ordered.append(value)
+                    continue
+                if value in starts or value in seen:
+                    continue
+                seen.add(value)
+                stack.append((value, True))
+                _, left, right = self.definitions[value]
+                stack.extend([(right, False), (left, False)])
+        return ordered
+
+    def prune(self) -> None:
+        needed = set(self.order())
+        self.definitions = {value: d for value, d in self.definitions.items() if value in needed}
+
+    def readers(self) -> dict[int, set[int]]:
+        readers: dict[int, set[int]] = {}
+        for value, (_, left, right) in self.definitions.items():
+            readers.setdefault(left, set()).add(value)
+            readers.setdefault(right, set()).add(value)
+        return readers
+
+    def support(self, value: int, readers: dict[int, set[int]]) -> set[int]:
+        """``value`` plus the non-target values only it (transitively) needs."""
+        starts, targets = self.starts, set(self.puzzle.targets)
+        support, stack = {value}, [value]
+        while stack:
+            _, left, right = self.definitions[stack.pop()]
+            for operand in (left, right):
+                if operand in support or operand in starts or operand in targets or operand not in self.definitions:
+                    continue
+                if readers[operand] <= support:
+                    support.add(operand)
+                    stack.append(operand)
+        return support
+
+    def downstream(self, value: int, readers: dict[int, set[int]]) -> set[int]:
+        result, stack = set(), [value]
+        while stack:
+            for reader in readers.get(stack.pop(), ()):
+                if reader not in result:
+                    result.add(reader)
+                    stack.append(reader)
+        return result
+
+    def wide_program(self) -> list[list]:
+        """The program with one register per value (the engine fits it into the real registers)."""
+        slots = {value: index for index, value in enumerate(self.puzzle.starting_values)}
+        program = []
+        for value in self.order():
+            operator, left, right = self.definitions[value]
+            program.append([operator, slots[left], slots[right], len(slots)])
+            slots[value] = len(slots)
+        return program
+
+
+class LateralRebuilder:
+    """GPU join: the cheapest ways to write X = A op B with A, B at most two steps from a value set."""
+
+    def __init__(self, device: torch.device) -> None:
+        self.device = device
+
+    def _tensor(self, values) -> torch.Tensor:
+        return torch.tensor(sorted(values), dtype=torch.int64, device=self.device)
+
+    def _combine(self, left: torch.Tensor, right: torch.Tensor, limit: int) -> torch.Tensor:
+        """All valid ``l op r`` (both orders for - and /) over the outer product, as a flat tensor."""
+        a = left[:, None].expand(-1, right.numel())
+        b = right[None, :].expand(left.numel(), -1)
+        results = [a + b]  # sums of values <= limit < 2^62 do not overflow
+        results.append(torch.where(a > b, a - b, b - a))
+        safe_b = torch.where(b > 0, b, torch.ones_like(b))
+        product_ok = a <= torch.div(limit, safe_b, rounding_mode="floor")
+        results.append(torch.where(product_ok, a * b, torch.zeros_like(a)))
+        safe_a = torch.where(a > 0, a, torch.ones_like(a))
+        results.append(torch.where((b > 0) & (a % safe_b == 0), torch.div(a, safe_b, rounding_mode="floor"), 0))
+        results.append(torch.where((a > 0) & (b % safe_a == 0), torch.div(b, safe_a, rounding_mode="floor"), 0))
+        flat = torch.cat([result.reshape(-1) for result in results])
+        return flat[(flat > 0) & (flat <= limit)]
+
+    def neighbourhood(self, available: set[int], limit: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sorted unique values within two steps of ``available`` and their cost (0, 1 or 2)."""
+        base = self._tensor(available)
+        one_step = torch.unique(self._combine(base, base, limit))
+        two_step_parts = []
+        rows = max(1, (1 << 26) // max(1, 5 * one_step.numel()))
+        for start in range(0, base.numel(), rows):
+            two_step_parts.append(torch.unique(self._combine(base[start : start + rows], one_step, limit)))
+        two_step = torch.unique(torch.cat(two_step_parts)) if two_step_parts else one_step[:0]
+        values = torch.cat([base, one_step, two_step])
+        costs = torch.cat(
+            [
+                torch.zeros_like(base, dtype=torch.int8),
+                torch.ones_like(one_step, dtype=torch.int8),
+                torch.full_like(two_step, 2, dtype=torch.int8),
+            ]
+        )
+        values, order = torch.sort(values, stable=True)
+        costs = costs[order]
+        first = torch.ones_like(values, dtype=torch.bool)
+        first[1:] = values[1:] != values[:-1]  # stable sort keeps the cheapest copy first
+        return values[first], costs[first]
+
+    def candidates(
+        self, target: int, values: torch.Tensor, costs: torch.Tensor, limit: int, max_cost: int, keep: int
+    ) -> list[tuple[int, str, int, int]]:
+        """Rebuilds ``(cost, op, left, right)`` of ``target`` with cost <= max_cost, cheapest first,
+        at most ``keep`` per cost level (a random sample)."""
+        found: dict[int, list[tuple[str, int, int]]] = {}
+        for start in range(0, values.numel(), JOIN_CHUNK):
+            a = values[start : start + JOIN_CHUNK]
+            cost_a = costs[start : start + JOIN_CHUNK].to(torch.int16)
+            safe_a = torch.where(a > 0, a, torch.ones_like(a))
+            forms = (
+                # (operator, partner b, valid, (left, right) as "ab" or "ba")
+                ("+", target - a, a < target, "ab"),
+                ("-", a - target, a > target, "ab"),
+                ("-", target + a, a <= limit - target, "ba"),
+                ("*", torch.div(target, safe_a, rounding_mode="floor"), (a > 1) & (target % safe_a == 0), "ab"),
+                ("/", torch.div(a, target, rounding_mode="floor"), (a > target) & (a % target == 0), "ab"),
+                ("/", a * target, a <= limit // target, "ba"),
+            )
+            for operator, partner, valid, layout in forms:
+                partner = torch.where(valid, partner, torch.zeros_like(partner))
+                index = torch.searchsorted(values, partner).clamp(max=values.numel() - 1)
+                hit = valid & (values[index] == partner) & (partner != target) & (a != target)
+                total = 1 + cost_a + costs[index].to(torch.int16)
+                hit &= total <= max_cost
+                if not bool(hit.any()):
+                    continue
+                for level in torch.unique(total[hit]).tolist():
+                    rows = torch.nonzero(hit & (total == level)).flatten()
+                    if rows.numel() > keep:
+                        rows = rows[torch.randperm(rows.numel(), device=rows.device)[:keep]]
+                    lefts, rights = a[rows].tolist(), partner[rows].tolist()
+                    pairs = zip(lefts, rights) if layout == "ab" else zip(rights, lefts)
+                    found.setdefault(level, []).extend((operator, left, right) for left, right in pairs)
+        return [(level, *rebuild) for level in sorted(found) for rebuild in found[level]]
+
+
+def one_step_table(available: set[int], limit: int) -> dict[int, Definition]:
+    """Every value one instruction from ``available`` (not in it), with one definition."""
+    table: dict[int, Definition] = {}
+    ordered = sorted(available)
+    for left in ordered:
+        for right in ordered:
+            candidates = [("-", left - right)] if left > right else []
+            if left <= right:
+                candidates += [("+", left + right), ("*", left * right)]
+            if left % right == 0:
+                candidates.append(("/", left // right))
+            for operator, value in candidates:
+                if 0 < value <= limit and value not in available:
+                    table.setdefault(value, (operator, left, right))
+    return table
+
+
+def derive(
+    value: int, available: set[int], one_step: dict[int, Definition], limit: int
+) -> list[tuple[int, Definition]] | None:
+    """New definitions (at most two) that make ``value`` available."""
+    if value in available:
+        return []
+    if value in one_step:
+        return [(value, one_step[value])]
+    for start in sorted(available):
+        for operator, left, right in (
+            ("+", start, value - start),
+            ("-", start, start - value),
+            ("-", value + start, start),
+            ("*", start, value // start if start > 1 and value % start == 0 else 0),
+            ("/", start, start // value if start % value == 0 else 0),
+            ("/", value * start, start),
+        ):
+            middle = right if left == start else left
+            if 0 < middle <= limit and middle in one_step:
+                return [(middle, one_step[middle]), (value, (operator, left, right))]
+    return None
+
+
+def kick(
+    graph: ValueGraph, rebuilder: LateralRebuilder, kicks: int, min_support: int, generator: random.Random
+) -> tuple[ValueGraph, int, int]:
+    """Apply rebuilds that save, plus up to ``kicks`` random equal-cost ones; returns (graph, saved, kicked)."""
+    limit = graph.puzzle.value_limit
+    saved = kicked = 0
+    tried: set[int] = set()
+    while True:
+        readers = graph.readers()
+        candidates = [
+            (len(support), value)
+            for value in graph.definitions
+            if value not in tried and len(support := graph.support(value, readers)) >= min_support
+        ]
+        generator.shuffle(candidates)
+        applied = False
+        for support_size, value in candidates:
+            tried.add(value)
+            if kicked >= kicks and support_size <= 5:
+                continue  # only a saving is still wanted, and five instructions is the usual cost
+            support = graph.support(value, readers)
+            downstream = graph.downstream(value, readers)
+            available = graph.starts | (set(graph.definitions) - support - downstream)
+            values, costs = rebuilder.neighbourhood(available, limit)
+            max_cost = support_size if kicked < kicks else support_size - 1
+            options = rebuilder.candidates(value, values, costs, limit, max_cost, keep=64)
+            if not options:
+                continue
+            best_cost = options[0][0]
+            cheapest = [option for option in options if option[0] == best_cost]
+            one_step = one_step_table(available, limit)
+            for cost, operator, left, right in generator.sample(cheapest, min(8, len(cheapest))):
+                new_left = derive(left, available, one_step, limit)
+                new_right = derive(right, available, one_step, limit)
+                if new_left is None or new_right is None:
+                    continue
+                for removed in support:
+                    del graph.definitions[removed]
+                for new_value, definition in [*new_left, *new_right, (value, (operator, left, right))]:
+                    graph.definitions.setdefault(new_value, definition)
+                graph.prune()
+                if cost < support_size:
+                    saved += support_size - cost
+                    tried.clear()
+                else:
+                    kicked += 1
+                applied = True
+                break
+            if applied:
+                break
+        if not applied:
+            return graph, saved, kicked
+
+
+def task_line(puzzle: Puzzle, program: list, seed_program: list) -> str:
+    return json.dumps(
+        {
+            "id": puzzle.puzzle_id,
+            "starting_values": list(puzzle.starting_values),
+            "targets": list(puzzle.targets),
+            "value_limit": puzzle.value_limit,
+            "registers": puzzle.registers,
+            "program": program,
+            "seed_program": seed_program,
+        }
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seconds", type=float, default=60.0, help="engine walk per kicked program")
+    parser.add_argument("--kicks", type=int, default=5, help="equal-cost rebuilds per program and round")
+    parser.add_argument("--min-length", type=int, default=150, help="only programs at least this long")
+    parser.add_argument("--min-support", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
+    parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
+    arguments = parser.parse_args()
+
+    build_engine()
+    puzzles, best = load_set("scored")
+    puzzles_by_id = {puzzle.puzzle_id: puzzle for puzzle in puzzles}
+    selected = [
+        puzzle
+        for puzzle in puzzles
+        if puzzle.puzzle_id in best
+        and len(best[puzzle.puzzle_id]["program"]) >= arguments.min_length
+        and puzzle.value_limit <= LARGEST_GPU_LIMIT
+    ]
+    random.Random(arguments.seed).shuffle(selected)
+    if arguments.limit:
+        selected = selected[: arguments.limit]
+    devices = (
+        [torch.device(f"cuda:{index}") for index in range(torch.cuda.device_count())]
+        if torch.cuda.is_available()
+        else [torch.device("cpu")]
+    )
+    print(f"current best {total_score(best)}; kicking {len(selected)} programs on {', '.join(map(str, devices))}")
+
+    started = time.monotonic()
+
+    def kick_one(index_and_puzzle: tuple[int, Puzzle]) -> tuple[Puzzle, list, int, int]:
+        index, puzzle = index_and_puzzle
+        rebuilder = LateralRebuilder(devices[index % len(devices)])
+        generator = random.Random(arguments.seed * 1_000_003 + index)
+        graph = ValueGraph.from_program(puzzle, best[puzzle.puzzle_id]["program"])
+        graph, saved, kicked = kick(graph, rebuilder, arguments.kicks, arguments.min_support, generator)
+        return puzzle, graph.wide_program(), saved, kicked
+
+    with ThreadPoolExecutor(len(devices)) as pool:
+        kicked_programs = list(pool.map(kick_one, enumerate(selected)))
+    kick_seconds = time.monotonic() - started
+    total_saved = sum(saved for _, _, saved, _ in kicked_programs)
+    total_kicks = sum(kicked for _, _, _, kicked in kicked_programs)
+    print(f"kicks: {total_kicks} equal-cost, {total_saved} instructions saved before fitting, {kick_seconds:.0f} s")
+
+    PATH_OUTPUTS.mkdir(parents=True, exist_ok=True)
+    path_tasks = PATH_OUTPUTS / f"kick_tasks_seed{arguments.seed}.jsonl"
+    path_results = PATH_OUTPUTS / f"kick_results_seed{arguments.seed}.jsonl"
+    with open(path_tasks, "w") as handle:
+        for puzzle, seed_program, _, _ in kicked_programs:
+            handle.write(task_line(puzzle, best[puzzle.puzzle_id]["program"], seed_program) + "\n")
+    command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
+    command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
+    command += ["--walk-from-seed", "true"]
+    subprocess.run(command, check=False)
+
+    kept = rejected = 0
+    if Path(path_results).exists():
+        for line in open(path_results):
+            result = json.loads(line)
+            try:
+                kept += offer(best, puzzles_by_id[result["id"]], [tuple(i) for i in result["program"]], "kick")
+            except InvalidProgramError as error:
+                rejected += 1
+                print(f"rejected {result['id']}: {error}")
+    save(best, puzzles, "scored")
+    print(f"kick round: kept {kept}, rejected {rejected}; new best {total_score(best)}")
+
+
+if __name__ == "__main__":
+    main()
