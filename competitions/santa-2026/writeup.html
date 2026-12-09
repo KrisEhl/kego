@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Elf Calculator Write-up</title>
-<meta name="claude:search" content="An illustrated write-up of the Santa 2026 Elf Calculator puzzle: build target numbers from small starting values with as few add, subtract, multiply and divide steps as possible, using at most 48 registers. An animated calculator tape plays a toy program step by step, and an animated value graph shows how a ruin-and-recreate local search shortens programs. Includes score progress and where the solver spends its time.">
+<meta name="claude:search" content="An illustrated write-up of the Santa 2026 Elf Calculator puzzle: build target numbers from small starting values with as few add, subtract, multiply and divide steps as possible, using at most 48 registers. An animated calculator tape plays a toy program step by step, and an animated value graph shows how a ruin-and-recreate local search shortens programs. Explains the triple walk over sums and products, how most leaderboard teams merge a shared public frontier of programs, score progress and where the solver spends its time.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,800&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -87,8 +87,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <header class="band top">
 <div class="wrap">
 <h1>Santa 2026: shorter elf programs by searching over value sets</h1>
-<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It shrinks that set with a ruin-and-recreate local search, then fits the result into the 48 registers.</p>
-<nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">The algorithm</a><a href="#registers">Registers</a><a href="#results">Results</a></nav>
+<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It builds seeds from scratch, shrinks them with a walk over the sums and products inside the set, then fits the result into the 48 registers. Kaggle scores our current submission at <b>146,790</b>.</p>
+<nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">Seeds and first search</a><a href="#walk">Triple walk</a><a href="#registers">Registers</a><a href="#frontier">The shared frontier</a><a href="#results">Results</a></nav>
 
 <section id="puzzle">
 <div class="calc">
@@ -123,7 +123,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <ul>
 <li>Targets are large: up to 18 digits, 12 at the median, and most puzzles have about 30 of them.</li>
 <li>Getting one number fast is the classic addition-chain problem. Here many targets share intermediate values, so a good program is a web of reuse.</li>
-<li>Each target costs at least one instruction, which gives a hard lower bound of 26,898 for the whole set. The best public scores sit near 122,500.</li>
+<li>Each target costs at least one instruction, which gives a hard lower bound of 26,898 for the whole set. The best public scores sit near 122,400.</li>
 <li>Values that are reused much later must stay live in a register. A short program can still be unusable if it needs more than 48.</li>
 </ul>
 </div>
@@ -132,7 +132,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 
 <section class="band alt" id="algorithm">
 <div class="wrap">
-<h2>The algorithm: ruin part of the value set, rebuild it cheaper</h2>
+<h2>Seeds and the first search: ruin part of the value set, rebuild it cheaper</h2>
 <div class="cols">
 <div>
 <div class="fig" id="graph" role="img" aria-label="Value graph of the toy program"></div>
@@ -152,17 +152,71 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </div>
 </section>
 
-<section class="band" id="registers">
+<section class="band" id="walk">
+<div class="wrap cols">
+<div>
+<h2>The triple walk: a value set held together by sums and products</h2>
+<p>Ruin and recreate tears values out and searches for ways back. The triple walk instead looks at what already holds the set together. Every sum <code>a + b = c</code> and every product <code>a × b = c</code> among the set's values is a <em>triple</em>: any two members give the third, by subtraction or exact division. A set is a valid program exactly when the starting values generate all of it through its triples. The value 1 is always free, as <code>s ÷ s</code>.</p>
+<p>A pair table counts every sum, difference, product and quotient over pairs in the set. A value that appears at least twice is a candidate, because it can be derived and also helps derive something else.</p>
+<h3>Moves</h3>
+<ul>
+<li><b>Swap.</b> Add a candidate, then drop one neighbour that the set no longer needs, checked by a closure test without it. One drop per swap keeps the walk moving. Dropping all removable neighbours at once froze it.</li>
+<li><b>Rebuild</b> (20% of the time). Pick a value, collect up to six values that exist only for it, and re-derive it with one or two new values from all pair results of what remains. A deep variant (40% of rebuilds) tries product near-misses <code>A × B ± R</code> and short chains with three or four new values.</li>
+<li><b>Grow.</b> With a small probability that falls from 2% to 0.05% over the run, the walk accepts a longer set, up to 50 values over its best. Most large restructurings start with a set getting longer before it collapses.</li>
+</ul>
+</div>
+<div>
+<h3>Why it beat our first search</h3>
+<p>On 70 benchmark puzzles at 6 s each, the first search saved 11 instructions from our best programs, and the triple walk saved 121. We checked our method against the public <code>triwalk</code> engine, which uses the same idea, by running both on our 14 programs with the largest gap to public. At 60 s per program triwalk reached 362 instructions and our first search 388. Our walk now reaches 369 in 10 s, the same as triwalk at 10 s.</p>
+<div class="scroll"><table>
+<thead><tr><th>14 programs, 10 s each</th><th class="num">Instructions</th></tr></thead>
+<tbody>
+<tr><td>Public triwalk</td><td class="num">369</td></tr>
+<tr><td>Our walk, swaps only</td><td class="num">380</td></tr>
+<tr><td>Our walk, swaps + rebuild</td><td class="num">369</td></tr>
+</tbody></table></div>
+<p class="ref">The triwalk binary was built and run only to compare methods. None of its programs are in our store.</p>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="registers">
 <div class="wrap cols">
 <div>
 <h2>Fitting into 48 registers</h2>
 <p>A value set is a graph, not a program. To emit instructions the engine orders the graph so that values die soon after their last use. It uses greedy list scheduling, then an annealer that slides single instructions within their dependency window to lower the peak number of live values. Register indices are assigned last, reusing a freed register for each new result.</p>
 <p>Programs that need more than 48 registers are not thrown away. They pay a penalty in the search objective, which steers the search back toward schedules that fit. The windowed seeds help a lot on puzzles with many targets, because no value is kept for longer than a few targets.</p>
+<p>The triple walk has no order of its own, so it borrows one. It keeps each value's position from the last schedule that fit, starting with the input program's own order, and lists new derivations in that order. On programs of 60 or more instructions it checks the 48-register limit every 50 changes. A failed check sends the walk back to the last set that fit, and the walk then skips sets no shorter than the one that failed. On programs past 200 instructions most checks still fail. That is now the main thing slowing the largest puzzles.</p>
 </div>
 <div>
 <h3>Where one search move spends its time</h3>
 <div class="bars" id="profile"></div>
 <p class="ref">Sampled profile of the Rust engine on one large puzzle. Repair dominates, so faster data structures alone gave about 2× more moves. Better-aimed moves are what doubled the gains.</p>
+</div>
+</div>
+</section>
+
+<section class="band" id="frontier">
+<div class="wrap cols">
+<div>
+<h2>How most of the leaderboard gets its programs: one shared frontier</h2>
+<p>Most public notebooks do not build programs from nothing. They read every public source they can: notebook outputs, attached datasets and programs pasted into notebook code. They replay each program with an exact referee and keep the shortest valid one per puzzle. That per-puzzle minimum is the <em>public frontier</em>. A notebook then searches part of the frontier with its own engine, publishes the improved programs, and the next notebook merges them again.</p>
+<p>The frontier therefore improves as a whole. One notebook reports it at 132,236 on 22 Nov and 125,012 about 400 hours later. Much of that came from multi-seed runs of public engines, and since 25 Nov mostly from triwalk annealing. Rerunning the same engines on programs nobody had changed saved almost nothing. A program someone had just rewritten gave about nine times more per search hour, so merge notebooks re-search what changed most recently.</p>
+<p>The leaderboard shows the result. On 8 Dec 813 of 5,076 teams were at 125,012 or better, and 2,237 were under 126,000. The leader, at 122,442, is only 2% better than that cluster.</p>
+</div>
+<div>
+<h3>Where we stand</h3>
+<div class="scroll"><table>
+<thead><tr><th>Public leaderboard, 8 Dec</th><th class="num">Score</th><th class="num">Teams at or better</th></tr></thead>
+<tbody>
+<tr><td>Leader</td><td class="num">122,442</td><td class="num">1</td></tr>
+<tr><td>100th place</td><td class="num">124,819</td><td class="num">100</td></tr>
+<tr><td>Public frontier notebook</td><td class="num">125,012</td><td class="num">813</td></tr>
+<tr><td>Under 126,000</td><td class="num">126,000</td><td class="num">2,237</td></tr>
+<tr><td><b>Ours, built from scratch</b></td><td class="num"><b>146,790</b></td><td class="num"><b>3,620</b></td></tr>
+</tbody></table></div>
+<p>Our rule is the opposite of merging. Every seed comes from our own builders, and no public program goes into the store. We read the public methods and run public engines only as a yardstick. A frontier gathers many weeks of many people's search, so we sit about 17% above it, and when we last measured, the gap was similar in every puzzle family. That gap is the measure of our engine, not of our compute.</p>
+<p class="ref">Frontier history and the per-hour figures come from the public notebook “Santa 2026 | Triwalk Live Annealing”. The leaderboard counts come from the public leaderboard download.</p>
 </div>
 </div>
 </section>
@@ -173,7 +227,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <div class="cols">
 <div>
 <div class="bars" id="scores"></div>
-<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Only the 210,309 entry has been submitted to Kaggle so far, and Kaggle's score matched ours exactly.</p>
+<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Kaggle has scored the 210,309, 151,940 and 146,790 entries, and each matched our own replay exactly.</p>
 </div>
 <div>
 <h3>What the search moves bought</h3>
@@ -187,7 +241,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Beam seeds alone cut the total by 11%, and longer searches matter less than better seeds. The same backward beam now also runs inside repair: when a move removes a value, the beam rebuilds it from what the program already holds, saving about six times more per run than repair without it. Rebuilding related values together added nothing. The next steps are a wider portfolio of beam settings per puzzle, exact meet-in-the-middle repair over two-step values, and more compute.</p>
+<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. The next steps are a cheaper and stronger register check for the largest programs, longer runs where the walk is still finding savings, and more passes.</p>
 </div>
 </div>
 </div>
@@ -262,7 +316,7 @@ $("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
 
 const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
 $("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
-const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam (current)",151940,"key"],["Public best (about)",122500,"pine"],["Lower bound",26898,"pine"]];
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam",151940],["Triple walk, 2 passes",147937],["Register-aware walk (submitted)",146790,"key"],["Public frontier",125012,"pine"],["Leader",122442,"pine"],["Lower bound",26898,"pine"]];
 $("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
 }
 </script>
