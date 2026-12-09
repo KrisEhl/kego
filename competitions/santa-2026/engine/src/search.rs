@@ -20,6 +20,7 @@ use crate::random::Random;
 use crate::schedule::Graph;
 use crate::triples::TripleSet;
 use crate::value_set::ValueSet;
+use crate::window::window_search;
 
 pub struct Problem {
     starting_values: Vec<Value>,
@@ -99,6 +100,14 @@ pub struct Settings {
     /// When set, every swap on a register-checked program is undone if the program its derivations
     /// give in the last fitting order needs more than `registers + margin` registers.
     pub walk_register_gate: Option<usize>,
+    /// Share of the time spent on window search after the walk (0 disables it).
+    pub window_share: f64,
+    /// Window sizes, drawn uniformly from this range of instructions.
+    pub window_size: (usize, usize),
+    /// Walk time inside each window.
+    pub window_seconds: f64,
+    /// Let a window read every earlier value, not only the ones still live.
+    pub window_all_prefix: bool,
     /// Order-annealing moves of a register check.
     pub walk_register_anneal: usize,
 }
@@ -163,6 +172,10 @@ impl Default for Settings {
             walk_register_check_min: 8,
             seeds_with_input: false,
             walk_register_gate: None,
+            window_share: 0.0,
+            window_size: (30, 50),
+            window_seconds: 0.2,
+            window_all_prefix: true,
             walk_register_anneal: 4_000,
         }
     }
@@ -1020,7 +1033,7 @@ fn order_positions(nodes: &[(Value, Definition)], order: &[usize]) -> FxHashMap<
 /// unnecessary. Registers are checked only when the set is shorter than the best program.
 /// Returns the walk's best value set (in derivation order) and its iteration count.
 #[allow(clippy::too_many_arguments)]
-fn triple_walk(
+pub(crate) fn triple_walk(
     task: &Task,
     problem: &Problem,
     settings: &Settings,
@@ -1432,7 +1445,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             settings,
             &walk_seed,
             reference_order,
-            seconds * settings.triple_walk_share,
+            seconds * settings.triple_walk_share * (1.0 - settings.window_share),
             &mut random,
             &mut best_length,
             &mut best_program,
@@ -1446,6 +1459,30 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
         seed_nodes = nodes;
         (current_peak, current_objective) = evaluate(&problem, settings, &seed_nodes, &mut random);
+    }
+    if settings.window_share > 0.0 {
+        let current = best_program.clone().or_else(|| task.program.clone());
+        if let Some(program) = current {
+            let (found, stats) = window_search(
+                task,
+                settings,
+                &program,
+                seconds * settings.triple_walk_share * settings.window_share,
+                &mut random,
+            );
+            if debug {
+                eprintln!(
+                    "{} windows: {} tried, {} shorter, {} accepted",
+                    task.id, stats.windows, stats.shorter, stats.accepted
+                );
+            }
+            if let Some(program) = found {
+                if program.len() < best_length {
+                    best_length = program.len();
+                    best_program = Some(program);
+                }
+            }
+        }
     }
     let seconds = seconds * (1.0 - settings.triple_walk_share);
     let mut state = ValueSet::new(&problem.starting_values, problem.value_limit);

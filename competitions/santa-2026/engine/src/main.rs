@@ -15,6 +15,7 @@ mod schedule;
 mod search;
 mod triples;
 mod value_set;
+mod window;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -144,6 +145,24 @@ fn parse_arguments() -> Arguments {
             "--walk-register-anneal" => {
                 arguments.settings.walk_register_anneal =
                     value.parse().expect("--walk-register-anneal")
+            }
+            "--window-all-prefix" => {
+                arguments.settings.window_all_prefix = value.parse().expect("--window-all-prefix")
+            }
+            "--window" => {
+                // share:low:high:seconds
+                let fields: Vec<&str> = value.split(':').collect();
+                let settings = &mut arguments.settings;
+                settings.window_share = fields[0].parse().expect("--window share");
+                if fields.len() >= 3 {
+                    settings.window_size = (
+                        fields[1].parse().expect("--window low"),
+                        fields[2].parse().expect("--window high"),
+                    );
+                }
+                if let Some(seconds) = fields.get(3) {
+                    settings.window_seconds = seconds.parse().expect("--window seconds");
+                }
             }
             "--walk-register-gate" => {
                 arguments.settings.walk_register_gate = if value == "off" {
