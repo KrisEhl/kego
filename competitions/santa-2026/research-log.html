@@ -139,7 +139,7 @@ footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script>
 {
-const UPDATED = "9 Dec 2026, 18:40";
+const UPDATED = "9 Dec 2026, 19:20";
 const BENCH_NOTE = "128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
 const BENCH = [
   {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
@@ -148,8 +148,8 @@ const BENCH = [
   {label: "+ 50 ms per GPU request", mean: 38.3, runs: [35, 36, 44]},
   {label: "+ 150 ms per GPU request", mean: 25.3, runs: [28, 28, 20]},
   {label: "+ adaptive move mix (R25)", mean: 44.3, runs: [34, 52, 47], key: true},
-  {label: "+ register patience 2 (R24)", pending: true},
-  {label: "+ register patience 6 (R24)", pending: true},
+  {label: "+ register patience 2 (R24)", mean: 47.0, runs: [29, 50, 62]},
+  {label: "+ register patience 6 (R24)", mean: 49.3, runs: [48, 58, 42], key: true},
 ];
 const STATUSES = [
   ["worked", "Worked"], ["mixed", "Mixed"], ["testing", "Testing"],
@@ -282,7 +282,7 @@ const ENTRIES = [
    result: "Built (engine --rematerialize N): when no register is free, drop a live value and recompute it before its next use. On the R06 sets that did not fit: 0373 now fits, but at 264 against the 239-instruction set (25 recomputations), worse than our 243. 0819: 251, while the plain repair found 250.", why: "Valid programs, but greedy recomputation costs far more instructions than the set saves. Next: an exact scheduler (CP-SAT) that chooses which values to recompute."},
   {id: "R24", keywords: ["strategic oscillation", "infeasible space search", "penalty method", "STOKE cost function"], title: "Penalise register overflow and missing targets instead of rejecting", area: "Local search", status: "testing",
    refs: [["Schkufza, Sharma, Aiken: Stochastic Superoptimization (STOKE)", "https://www.alphaxiv.org/abs/1211.0557"]],
-   result: "Built (engine --walk-register-patience N): the walk passes through up to N failed register checks before going back. Benchmark arms N = 2 and 6 are queued on omarchyd.", why: "STOKE crosses barriers by walking through incorrect programs at a cost; our walk backtracks on every failed check."},
+   result: "Built (engine --walk-register-patience N): the walk passes through up to N failed register checks before going back. Benchmark (128 programs, 3 seeds): N = 2: 47.0 ± 16.7 [29, 50, 62]; N = 6: 49.3 ± 8.1 [48, 58, 42], every run above every baseline run (35.7 ± 1.2). Confirmation on new seeds queued, alone and with R25.", why: "STOKE crosses barriers by walking through incorrect programs at a cost; our walk backtracks on every failed check."},
   {id: "R25", keywords: ["adaptive operator selection", "ALNS operator weights", "multi-armed bandit"], title: "Adaptive move selection per program", area: "Local search", status: "testing",
    refs: [["Learning to superoptimize programs", "https://www.alphaxiv.org/abs/1611.01787"]],
    result: "Benchmark (128 programs, 3 seeds): 44.3 ± 9.3 [34, 52, 47] against 35.7 ± 1.2 for the fixed 30% mix. Best mean so far, but the spread is wide; a second set of seeds is next before it becomes the default.", why: "Time flows to whichever move is paying off on each program at that moment, instead of a fixed 30% GPU, 20% rebuild split."},
