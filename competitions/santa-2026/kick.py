@@ -329,6 +329,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
     parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
+    parser.add_argument("--chunks", type=int, default=4, help="kick the next chunk while the engine walks one")
     arguments = parser.parse_args()
 
     build_engine()
@@ -349,9 +350,10 @@ def main() -> None:
         if torch.cuda.is_available()
         else [torch.device("cpu")]
     )
-    print(f"current best {total_score(best)}; kicking {len(selected)} programs on {', '.join(map(str, devices))}")
-
-    started = time.monotonic()
+    print(
+        f"current best {total_score(best)}; kicking {len(selected)} programs on {', '.join(map(str, devices))}",
+        flush=True,
+    )
 
     def kick_one(index_and_puzzle: tuple[int, Puzzle]) -> tuple[Puzzle, list, int, int]:
         index, puzzle = index_and_puzzle
@@ -361,35 +363,57 @@ def main() -> None:
         graph, saved, kicked = kick(graph, rebuilder, arguments.kicks, arguments.min_support, generator)
         return puzzle, graph.wide_program(), saved, kicked
 
-    with ThreadPoolExecutor(len(devices)) as pool:
-        kicked_programs = list(pool.map(kick_one, enumerate(selected)))
-    kick_seconds = time.monotonic() - started
-    total_saved = sum(saved for _, _, saved, _ in kicked_programs)
-    total_kicks = sum(kicked for _, _, _, kicked in kicked_programs)
-    print(f"kicks: {total_kicks} equal-cost, {total_saved} instructions saved before fitting, {kick_seconds:.0f} s")
+    def launch(kicked_programs: list, chunk: int) -> tuple[subprocess.Popen, Path]:
+        """Start the engine on one kicked chunk; it walks while the GPUs kick the next chunk."""
+        PATH_OUTPUTS.mkdir(parents=True, exist_ok=True)
+        path_tasks = PATH_OUTPUTS / f"kick_tasks_seed{arguments.seed}_{chunk}.jsonl"
+        path_results = PATH_OUTPUTS / f"kick_results_seed{arguments.seed}_{chunk}.jsonl"
+        with open(path_tasks, "w") as handle:
+            for puzzle, seed_program, _, _ in kicked_programs:
+                handle.write(task_line(puzzle, best[puzzle.puzzle_id]["program"], seed_program) + "\n")
+        command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
+        command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed)]
+        command += ["--threads", str(arguments.threads), "--walk-from-seed", "true"]
+        return subprocess.Popen(command), path_results
 
-    PATH_OUTPUTS.mkdir(parents=True, exist_ok=True)
-    path_tasks = PATH_OUTPUTS / f"kick_tasks_seed{arguments.seed}.jsonl"
-    path_results = PATH_OUTPUTS / f"kick_results_seed{arguments.seed}.jsonl"
-    with open(path_tasks, "w") as handle:
-        for puzzle, seed_program, _, _ in kicked_programs:
-            handle.write(task_line(puzzle, best[puzzle.puzzle_id]["program"], seed_program) + "\n")
-    command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
-    command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
-    command += ["--walk-from-seed", "true"]
-    subprocess.run(command, check=False)
+    def finish(engine: subprocess.Popen, path_results: Path) -> tuple[int, int]:
+        engine.wait()
+        kept = rejected = 0
+        if path_results.exists():
+            for line in open(path_results):
+                result = json.loads(line)
+                program = [tuple(instruction) for instruction in result["program"]]
+                try:
+                    kept += offer(best, puzzles_by_id[result["id"]], program, "kick")  # type: ignore[arg-type]
+                except InvalidProgramError as error:
+                    rejected += 1
+                    print(f"rejected {result['id']}: {error}")
+        return kept, rejected
 
+    chunk_size = -(-len(selected) // max(1, arguments.chunks))
+    chunks = [list(enumerate(selected))[start : start + chunk_size] for start in range(0, len(selected), chunk_size)]
+    running = None
     kept = rejected = 0
-    if Path(path_results).exists():
-        for line in open(path_results):
-            result = json.loads(line)
-            try:
-                kept += offer(best, puzzles_by_id[result["id"]], [tuple(i) for i in result["program"]], "kick")
-            except InvalidProgramError as error:
-                rejected += 1
-                print(f"rejected {result['id']}: {error}")
+    with ThreadPoolExecutor(len(devices)) as pool:
+        for chunk, members in enumerate(chunks):
+            started = time.monotonic()
+            kicked_programs = list(pool.map(kick_one, members))
+            saved = sum(result[2] for result in kicked_programs)
+            kicks = sum(result[3] for result in kicked_programs)
+            print(
+                f"chunk {chunk + 1}/{len(chunks)}: {kicks} equal-cost kicks, {saved} saved before fitting, "
+                f"{time.monotonic() - started:.0f} s kicking",
+                flush=True,
+            )
+            if running is not None:
+                chunk_kept, chunk_rejected = finish(*running)
+                kept, rejected = kept + chunk_kept, rejected + chunk_rejected
+            running = launch(kicked_programs, chunk)
+    if running is not None:
+        chunk_kept, chunk_rejected = finish(*running)
+        kept, rejected = kept + chunk_kept, rejected + chunk_rejected
     save(best, puzzles, "scored")
-    print(f"kick round: kept {kept}, rejected {rejected}; new best {total_score(best)}")
+    print(f"kick round: kept {kept}, rejected {rejected}; new best {total_score(best)}", flush=True)
 
 
 if __name__ == "__main__":
