@@ -104,12 +104,19 @@ if [ "$(uname)" = "Darwin" ]; then
 else
     PS_CMD="ps -eo pid,cmd"
 fi
+# A job's children (e.g. a solver binary it runs) must go down with it.
+kill_tree() {{
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+        kill_tree "$child"
+    done
+    kill -TERM "$1" 2>/dev/null
+}}
 $PS_CMD 2>/dev/null | grep -E '{_REMOTE_PROCESS_PATTERN}' | grep -v -E 'grep|ssh' | while read -r pid rest; do
     pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
     if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
         kill -TERM -"$pid" 2>/dev/null && echo "Killed PID $pid (group): $rest"
     else
-        kill -TERM "$pid" 2>/dev/null && echo "Killed PID $pid: $rest"
+        kill -0 "$pid" 2>/dev/null && kill_tree "$pid" && echo "Killed PID $pid (tree): $rest"
     fi
 done
 """
