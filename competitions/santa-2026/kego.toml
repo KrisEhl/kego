@@ -17,7 +17,7 @@ collect = "solutions"
 
 [jobs.kick]
 description = "GPU lateral-rebuild kicks, then the engine's walk, on long programs (needs a GPU machine)"
-command = "uv run --extra gpu python kick.py --seconds {seconds} --kicks {kicks} --min-length {min_length} --seed {seed}"
-defaults = { seconds = "60", kicks = "15", min_length = "150" }
+command = "uv run --extra gpu python kick.py --seconds {seconds} --kicks {kicks} --min-length {min_length} --seed {seed} {kick_flags}"
+defaults = { seconds = "60", kicks = "15", min_length = "150", kick_flags = "" }
 repeat = true
 collect = "solutions"
