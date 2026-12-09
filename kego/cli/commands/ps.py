@@ -50,9 +50,15 @@ REPORT_SCRIPT = rf"""
 echo "CORES $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 echo "LOAD $(cut -d' ' -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | awk '{{print $2}}')"
 if command -v nvidia-smi >/dev/null 2>&1; then
-    nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null \
+    nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits \
+        2>/dev/null \
         | sed 's/^/GPU /'
 fi
+for hwmon in /sys/class/hwmon/hwmon*; do  # CPU package sensors (AMD k10temp/zenpower, Intel coretemp)
+    case "$(cat "$hwmon/name" 2>/dev/null)" in
+        k10temp|zenpower|coretemp|cpu_thermal) echo "CPUTEMP $(cat "$hwmon/temp1_input" 2>/dev/null)" ;;
+    esac
+done
 ps -u "$(id -u)" -o pid=,ppid=,etime=,pcpu=,args= 2>/dev/null | sed 's/^/PROC /'
 for pid in $(pgrep -u "$(id -u)" -f '{_JOB_PROCESSES}' 2>/dev/null); do
     tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | sed -n 's/^KEGO_MLFLOW_RUN_ID=/RUNID /p'
@@ -75,7 +81,8 @@ class MachineReport:
     name: str
     cores: int = 0
     load: float = 0.0
-    gpus: list[tuple[int, int, int]] = field(default_factory=list)  # utilisation %, MiB used, MiB total
+    gpus: list[tuple[int, int, int, int]] = field(default_factory=list)  # utilisation %, MiB used, MiB total, °C
+    cpu_temperature: float | None = None  # °C, hottest CPU sensor (not visible under WSL or macOS)
     processes: list[Process] = field(default_factory=list)
     run_ids: set[str] = field(default_factory=set)  # MLflow runs that a live process carries
     jobs: int = 0  # live kego job processes
@@ -102,8 +109,11 @@ def parse_report(name: str, text: str) -> MachineReport:
             elif kind == "LOAD":
                 report.load = float(rest)
             elif kind == "GPU":
-                utilisation, used, total = (int(part.strip()) for part in rest.split(","))
-                report.gpus.append((utilisation, used, total))
+                utilisation, used, total, temperature = (int(float(part.strip())) for part in rest.split(","))
+                report.gpus.append((utilisation, used, total, temperature))
+            elif kind == "CPUTEMP":
+                celsius = int(rest) / 1000
+                report.cpu_temperature = max(report.cpu_temperature or celsius, celsius)
             elif kind == "RUNID":
                 report.run_ids.add(rest.strip())
             elif kind == "PROC":
@@ -275,16 +285,24 @@ def format_table(reports: list[MachineReport], split: dict[str, tuple[list[Run],
     if not reports:
         return ["No fleet machine reachable."]
     width = max(len(report.name) for report in reports)
-    lines = [f"{'MACHINE':<{width}}  {'LOAD':>7}  {'GPUS':<20}  RUNNING"]
+    lines = [f"{'MACHINE':<{width}}  {'LOAD':>7}  {'GPUS':<20}  {'TEMP °C':<17}  RUNNING"]
     for report in reports:
         load = f"{report.load:.0f}/{report.cores}"
-        gpus = " ".join(f"{util}%" for util, _, _ in report.gpus) or "-"
+        gpus = " ".join(f"{gpu[0]}%" for gpu in report.gpus) or "-"
         if report.gpus:
-            gpus += f" {sum(used for _, used, _ in report.gpus) / 1024:.0f}/{sum(t for _, _, t in report.gpus) / 1024:.0f}GB"
+            gpus += (
+                f" {sum(gpu[1] for gpu in report.gpus) / 1024:.0f}/{sum(gpu[2] for gpu in report.gpus) / 1024:.0f}GB"
+            )
+        temperatures = []
+        if report.cpu_temperature is not None:
+            temperatures.append(f"cpu {report.cpu_temperature:.0f}")
+        if report.gpus:
+            temperatures.append("gpu " + " ".join(str(gpu[3]) for gpu in report.gpus))
+        temperature = " ".join(temperatures) or "-"
         live = split[report.name][0]
         entries = [describe(process, live) for process in report.processes] or ["idle"]
-        lines.append(f"{report.name:<{width}}  {load:>7}  {gpus:<20}  {entries[0]}")
-        lines += [f"{'':<{width}}  {'':>7}  {'':<20}  {entry}" for entry in entries[1:]]
+        lines.append(f"{report.name:<{width}}  {load:>7}  {gpus:<20}  {temperature:<17}  {entries[0]}")
+        lines += [f"{'':<{width}}  {'':>7}  {'':<20}  {'':<17}  {entry}" for entry in entries[1:]]
     return lines
 
 

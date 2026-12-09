@@ -7,8 +7,10 @@ from kego.fleet import Machine
 RUN_ID = "b528e4609f5f4d6689d96b0e8dcc4371"
 REPORT = f"""CORES 24
 LOAD 21.5
-GPU 69, 2400, 24576
-GPU 0, 400, 24576
+GPU 69, 2400, 24576, 71
+GPU 0, 400, 24576, 45
+CPUTEMP 91875
+CPUTEMP 94500
 PROC 100 1 01:00:00 0.0 bash -lc cd santa && nohup bash -lc 'exec env KEGO_MLFLOW_RUN_ID={RUN_ID} uv run kego job run gpu-walk --task santa-2026'
 PROC 101 100 01:00:00 0.0 uv run kego job run gpu-walk --task santa-2026
 PROC 102 101 01:00:00 0.5 python kego job run gpu-walk --task santa-2026
@@ -23,7 +25,8 @@ PROC 400 1 02:00:00 3.0 /usr/bin/vim notes.txt
 def test_parse_report_folds_job_trees_and_drops_non_work():
     report = parse_report("omarchyd", REPORT)
     assert (report.cores, report.load, report.jobs) == (24, 21.5, 1)
-    assert report.gpus == [(69, 2400, 24576), (0, 400, 24576)]
+    assert report.gpus == [(69, 2400, 24576, 71), (0, 400, 24576, 45)]
+    assert report.cpu_temperature == 94.5
     assert report.run_ids == {RUN_ID}
     by_pid = {process.pid: process for process in report.processes}
     assert sorted(by_pid) == [100, 200]  # screensaver (system path) and vim (not work) are gone
@@ -59,6 +62,11 @@ def test_table_has_one_line_per_machine():
         "69%",
         "0%",
         "3/48GB",
+        "cpu",
+        "94",
+        "gpu",
+        "71",
+        "45",
         "job",
         "gpu-walk",
         "[santa-2026]",
