@@ -129,6 +129,8 @@ pub struct Settings {
     pub window_size: (usize, usize),
     /// Walk time inside each window.
     pub window_seconds: f64,
+    /// Shorten windows by exhaustive helper placement (`window::exact_shorter`) instead of the walk.
+    pub window_exact: bool,
     /// Let a window read every earlier value, not only the ones still live.
     pub window_all_prefix: bool,
     /// Order-annealing moves of a register check.
@@ -206,6 +208,7 @@ impl Default for Settings {
             window_share: 0.0,
             window_size: (30, 50),
             window_seconds: 0.2,
+            window_exact: false,
             window_all_prefix: true,
             walk_register_anneal: 4_000,
         }
@@ -703,7 +706,7 @@ fn emit(
 }
 
 /// Every `w` from which `x` follows in one instruction together with `a`.
-fn inverse_operands(x: Value, a: Value, limit: Value, mut found: impl FnMut(Value)) {
+pub(crate) fn inverse_operands(x: Value, a: Value, limit: Value, mut found: impl FnMut(Value)) {
     if x > a {
         found(x - a);
     } else if a > x {

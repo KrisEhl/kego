@@ -164,6 +164,9 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.walk_register_anneal =
                     value.parse().expect("--walk-register-anneal")
             }
+            "--window-exact" => {
+                arguments.settings.window_exact = value.parse().expect("--window-exact true|false")
+            }
             "--window-all-prefix" => {
                 arguments.settings.window_all_prefix = value.parse().expect("--window-all-prefix")
             }
