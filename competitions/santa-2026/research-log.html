@@ -139,7 +139,7 @@ footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script>
 {
-const UPDATED = "10 Dec 2026, 00:10";
+const UPDATED = "10 Dec 2026, 01:10";
 const BENCH_NOTE = "Caution: these arms ran in different sessions; a baseline rerun on seeds 14 to 16 saved 53.0, so only arms run back to back on the same seeds compare fairly. 128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
 const BENCH = [
   {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
@@ -147,9 +147,9 @@ const BENCH = [
   {label: "+ Horner and factor-offset shapes", mean: 35.0, runs: [30, 42, 33]},
   {label: "+ 50 ms per GPU request", mean: 38.3, runs: [35, 36, 44]},
   {label: "+ 150 ms per GPU request", mean: 25.3, runs: [28, 28, 20]},
-  {label: "+ adaptive move mix (R25)", mean: 44.3, runs: [34, 52, 47], key: true},
+  {label: "+ adaptive move mix (R25)", mean: 44.3, runs: [34, 52, 47]},
   {label: "+ register patience 2 (R24)", mean: 47.0, runs: [29, 50, 62]},
-  {label: "+ register patience 6 (R24)", mean: 49.3, runs: [48, 58, 42], key: true},
+  {label: "+ register patience 6 (R24)", mean: 49.3, runs: [48, 58, 42]},
 ];
 const STATUSES = [
   ["worked", "Worked"], ["mixed", "Mixed"], ["testing", "Testing"],
@@ -340,9 +340,9 @@ const ENTRIES = [
   {id: "R25", keywords: ["adaptive operator selection", "ALNS operator weights", "multi-armed bandit"], title: "Adaptive move selection per program", area: "Local search", status: "failed",
    refs: [["Learning to superoptimize programs", "https://www.alphaxiv.org/abs/1611.01787"]],
    result: "Built (engine --walk-adaptive true). Paired with the baseline on seeds 14 to 16, back to back: 53.7 ± 8.3 [51, 47, 63] against 53.0 ± 10.4 [65, 46, 48]. The earlier 44.3 against 35.7 came from different sessions and does not hold.", why: "No measurable difference: on these programs the fixed 30% GPU, 20% rebuild mix is already about right, so shifting time between moves gains nothing. Kept as an option, not the default."},
-  {id: "R26", keywords: ["Hcub", "RAG-n", "multiple constant multiplication", "adder distance"], title: "Pick shared helper values by their benefit to all targets (Hcub)", area: "Construction", status: "testing",
+  {id: "R26", keywords: ["Hcub", "RAG-n", "multiple constant multiplication", "adder distance"], title: "Pick shared helper values by their benefit to all targets (Hcub)", area: "Construction", status: "worked",
    refs: [["Voronenko & Püschel: Multiplierless Multiple Constant Multiplication (SPIRAL)", "https://spiral.ece.cmu.edu/mcm/gen.html"], ["Thong: exact distance tests H3 / H4", "https://www.ece.mcmaster.ca/~nicola/thesis/jason_masc_2009.pdf"]],
-   result: "Built (engine --walk-pick K). Paired benchmark, one session, seeds 14 to 16: baseline 42.3 ± 1.2 [43, 43, 41]; best of 4: 51.0 ± 3.6 [50, 55, 48]; best of 8: 50.3 ± 8.1 [41, 54, 56]. Every best-of-4 run beats every baseline run (+7, +12, +7 per seed). Confirmation queued with new seeds 17 to 19, in reverse order (R26 first) so drift within a session cannot explain it.", why: "Hcub picks the helper that serves the most targets at once; the walk picks a random candidate. A value in many triples is the one most likely to let several values go at once."},
+   result: "Built (engine --walk-pick K). Two paired sessions on omarchyd. Seeds 14 to 16: baseline 42.3 ± 1.2 [43, 43, 41], best of 4: 51.0 ± 3.6 [50, 55, 48], best of 8: 50.3 ± 8.1. Seeds 17 to 19, reverse order (best of 4 first): best of 4: 55.3 ± 10.8 [43, 63, 60], baseline 40.7 ± 3.8 [45, 38, 39]. Gain +8.7 and +14.6 instructions per 128 programs per minute, about 20 to 35%. Now the gpu-walk default.", why: "Hcub picks the helper that serves the most targets; here a candidate in more triples with the set is more likely to let values go, so fewer proposals are wasted, which outweighs the cost of enumerating four candidates."},
   {id: "R27", keywords: ["exact MCM", "pseudo-Boolean SAT", "minimal adder graph ILP"], title: "Exact solves of small windows on short programs", area: "Exact", status: "failed",
    refs: [["Towards MCM at minimal hardware cost (exact ILP)", "https://www.alphaxiv.org/abs/2210.02742"], ["Lopes, Aksoy et al.: optimal MCM with pseudo-Boolean SAT", "https://www.alphaxiv.org/abs/1011.2685"]],
    result: "Built (engine --window-exact): every window with at most two spare helpers is solved exhaustively. On 36 current programs of 60 to 149 instructions: 30,578 windows of 4 to 20 values checked, none can be shorter (13,450 more with every earlier value allowed: none). Older programs from 9 Dec: 6,267 windows, none. The walk inside windows checked 1,440 in the same time, also none.", why: "Our programs are already optimal for every local window that a small exact solve can reach; the walk has removed all such slack. Savings must come from changes that span more of the program than a window (R06, R10). Garcia & Volkova (2210.02742) is right that exact solves top out at a few dozen operations; at that size our programs have nothing left."},
