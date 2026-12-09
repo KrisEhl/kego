@@ -139,7 +139,7 @@ footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script>
 {
-const UPDATED = "9 Dec 2026, 18:10";
+const UPDATED = "9 Dec 2026, 18:20";
 const BENCH_NOTE = "128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
 const BENCH = [
   {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
@@ -291,10 +291,10 @@ const ENTRIES = [
    result: "Not started.", why: "Our rebuilds serve one value at a time; a value that shortens several targets at once is what MCM heuristics look for."},
   {id: "R27", keywords: ["exact MCM", "pseudo-Boolean SAT", "minimal adder graph ILP"], title: "Exact solves of small windows on short programs", area: "Exact", status: "planned",
    refs: [["Towards MCM at minimal hardware cost (exact ILP)", "https://www.alphaxiv.org/abs/2210.02742"], ["Lopes, Aksoy et al.: optimal MCM with pseudo-Boolean SAT", "https://www.alphaxiv.org/abs/1011.2685"]],
-   result: "Not started.", why: "Exact MCM methods handle a dozen values; a window of 8 to 12 values on a short program is that size."},
+   result: "Not started. Read Garcia & Volkova (2210.02742): exact ILP for MCM, adders as integer variables; exact up to about 12-bit constants and a few dozen adders in 30 min, optimal on about two thirds of 86 benchmarks.", why: "Their value-as-variable encoding cannot reach our 60-bit values, but selection over precomputed candidates (as in R05/R06) can. Their size limit matches a window of 10 to 20 instructions; borrow their warm start (heuristic length as the adder bound) and add a register constraint over the window, which they do not model. Next to build."},
   {id: "R28", keywords: ["integer complexity", "addition chain lower bound", "adder depth bound"], title: "Per-puzzle lower bounds to spend compute where headroom is", area: "Scheduling", status: "planned",
    refs: [["Improved algorithms for integer complexity", "https://www.alphaxiv.org/abs/2308.10301"], ["Public notebook: HYPERWALK (48-register counting floor)", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
-   result: "Not started.", why: "Puzzles at their bound cannot improve; compute there is wasted."},
+   result: "Not started.", why: "Puzzles at their bound cannot improve; compute there is wasted. 2210.02742 adds Gustafsson-style depth lower bounds as redundant constraints; the same bounds would let a window solve (R27) stop as soon as it proves no shorter window exists."},
 ];
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
