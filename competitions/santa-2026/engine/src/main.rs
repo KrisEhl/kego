@@ -137,6 +137,16 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.rematerialize = value.parse().expect("--rematerialize")
             }
             "--walk-pick" => arguments.settings.walk_pick = value.parse().expect("--walk-pick"),
+            "--walk-chain" => {
+                // share[:depth]
+                let fields: Vec<&str> = value.split(':').collect();
+                arguments.settings.walk_chain_share =
+                    fields[0].parse().expect("--walk-chain share");
+                if let Some(depth) = fields.get(1) {
+                    arguments.settings.walk_chain_depth =
+                        depth.parse().expect("--walk-chain depth");
+                }
+            }
             "--walk-adaptive" => {
                 arguments.settings.walk_adaptive =
                     value.parse().expect("--walk-adaptive true|false")

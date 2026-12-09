@@ -94,6 +94,9 @@ pub struct Settings {
     /// Candidates sampled per swap proposal; the one in the most triples with the set is taken (1:
     /// the first, as before).
     pub walk_pick: usize,
+    /// Share of walk time spent on ejection chains (`ejection_chain`), and their most swaps.
+    pub walk_chain_share: f64,
+    pub walk_chain_depth: usize,
     /// Values `emit` may recompute when a set does not fit the registers (`Problem::rematerialize`).
     pub rematerialize: usize,
     /// Failed register checks in a row the walk may pass through before it goes back to its last
@@ -195,6 +198,8 @@ impl Default for Settings {
             walk_greedy_prune: false,
             walk_adaptive: false,
             walk_pick: 1,
+            walk_chain_share: 0.0,
+            walk_chain_depth: 5,
             rematerialize: 0,
             walk_register_patience: 0,
             walk_rebuild_share: 0.2,
@@ -1154,6 +1159,9 @@ pub(crate) fn triple_walk(
     let mut gpu_requests = 0u64;
     let mut gpu_moves = 0u64;
     let mut gpu_savings = 0u64;
+    let mut chain_seconds = 0.0;
+    let mut chains = 0u64;
+    let mut chains_kept = 0u64;
     let mut mix = MoveMix::new(
         settings.gpu_share,
         settings.walk_rebuild_share,
@@ -1322,6 +1330,37 @@ pub(crate) fn triple_walk(
             );
             continue;
         }
+        if settings.walk_chain_share > 0.0
+            && chain_seconds < settings.walk_chain_share * started.elapsed().as_secs_f64()
+        {
+            let chain_started = Instant::now();
+            chains += 1;
+            if ejection_chain(
+                &mut set,
+                random,
+                settings.walk_chain_depth,
+                &mut partners,
+                &mut removal,
+            ) {
+                chains_kept += 1;
+                changes_since_check += 1;
+            }
+            chain_seconds += chain_started.elapsed().as_secs_f64();
+            walk_check_best(
+                task,
+                problem,
+                &mut set,
+                random,
+                &mut best_cost,
+                &mut best_nodes,
+                best_length,
+                best_program,
+                &mut register_failures,
+                &mut failed_cost,
+                &positions,
+            );
+            continue;
+        }
         let count = set.candidate_count();
         if count == 0 {
             break;
@@ -1451,6 +1490,12 @@ pub(crate) fn triple_walk(
         );
     }
     if std::env::var_os("ELF_DEBUG").is_some() {
+        if chains > 0 {
+            eprintln!(
+                "{} ejection chains: {chains_kept} of {chains} kept",
+                task.id
+            );
+        }
         if settings.walk_adaptive {
             eprintln!(
                 "{} move shares at the end: gpu {:.2} rebuild {:.2} swap {:.2}",
@@ -1553,6 +1598,80 @@ impl MoveMix {
         self.reward = [0.0; 3];
         self.segment = Instant::now();
     }
+}
+
+/// Ejection chain (variable-depth search, as in Lin-Kernighan): up to `depth` swaps, each adding a
+/// value that shares a triple with the one added before it and dropping every value that has
+/// become removable (possibly none: the chain may go uphill). Kept as soon as the set is shorter than at the
+/// start; otherwise every step is undone. Returns whether the set changed.
+fn ejection_chain(
+    set: &mut TripleSet,
+    random: &mut Random,
+    depth: usize,
+    partners: &mut Vec<Value>,
+    removal: &mut Vec<Value>,
+) -> bool {
+    let start = set.cost();
+    // (value, added): undone in reverse.
+    let mut steps: Vec<(Value, bool)> = Vec::new();
+    let mut previous: Option<Value> = None;
+    for _ in 0..depth {
+        let count = set.candidate_count();
+        if count == 0 {
+            break;
+        }
+        let mut added = None;
+        for _ in 0..32 {
+            let w = set.candidate(random.below(count));
+            if w == 1 || set.contains(w) {
+                continue;
+            }
+            set.enumerate(w);
+            if set.relations.len() < 2 || !set.relations_derive() {
+                continue;
+            }
+            set.relation_partners(partners);
+            if previous.is_some_and(|value| !partners.contains(&value)) {
+                continue;
+            }
+            added = Some(w);
+            break;
+        }
+        let Some(w) = added else {
+            break;
+        };
+        set.add(w);
+        steps.push((w, true));
+        removal.clear();
+        for &partner in partners.iter() {
+            set.neighbors(partner, removal);
+        }
+        removal.retain(|&value| value != w && Some(value) != previous);
+        removal.sort_unstable();
+        removal.dedup();
+        for index in (1..removal.len()).rev() {
+            removal.swap(index, random.below(index + 1));
+        }
+        for &value in removal.iter() {
+            if set.contains(value) && set.closure_without(value) {
+                set.remove(value);
+                steps.push((value, false));
+            }
+        }
+        if set.cost() < start {
+            return true;
+        }
+        previous = Some(w);
+    }
+    for &(value, added) in steps.iter().rev() {
+        if added {
+            set.remove(value);
+        } else {
+            set.enumerate(value);
+            set.add(value);
+        }
+    }
+    false
 }
 
 /// One GPU lateral-rebuild move: pick a value X whose exclusive support is large, ask the service
