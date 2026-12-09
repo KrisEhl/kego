@@ -139,7 +139,7 @@ footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script>
 {
-const UPDATED = "9 Dec 2026, 22:00";
+const UPDATED = "9 Dec 2026, 23:00";
 const BENCH_NOTE = "Caution: these arms ran in different sessions; a baseline rerun on seeds 14 to 16 saved 53.0, so only arms run back to back on the same seeds compare fairly. 128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
 const BENCH = [
   {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
@@ -318,9 +318,9 @@ const ENTRIES = [
    result: "Finds every rebuild the exact join finds (tested). Walk single runs: 11 alone, 8 with R12.", why: "Removes the sort that takes most of a request; false hits are rejected by the exact derivation. Not yet faster in the walk."},
   {id: "R17", keywords: ["throughput versus latency", "batched GPU requests"], title: "Request speed: does a faster GPU request save more?", area: "GPU speed", status: "worked",
    refs: [], result: "Requests take about 53 ms. Adding 50 ms: 38.3 ± 4.9 [35, 36, 44]; adding 150 ms: 25.3 ± 4.6 [28, 28, 20]; none added: 35.7 ± 1.2.", why: "Doubling the request time costs nothing measurable, but four times as long loses about a third of the gain. We are on the flat part of the curve: hand-written kernels or 32-bit arithmetic would buy little; keeping requests under about 100 ms matters (relevant for the slower 2080 Ti)."},
-  {id: "R18", keywords: ["restart scheduling", "bandit resource allocation"], title: "Walk the most recently changed programs first", area: "Scheduling", status: "testing",
+  {id: "R18", keywords: ["restart scheduling", "bandit resource allocation"], title: "Walk the most recently changed programs first", area: "Scheduling", status: "worked",
    refs: [["Public notebook: Cut & Regrow", "https://www.kaggle.com/code/leoprovorov/cut-regrow-value-set-search-santa-2026"], ["Public notebook: Deep Rebuild Annealing (search logs)", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
-   result: "Built (store records change times, kick.py --fresh-hours). Test running on the Windows machine: the same walk on the 128 most recently changed long programs against the 128 least recently changed, same seeds and session.", why: "Public logs: a just-changed program gave about 9× more per search hour than a stable one. If our programs behave the same, production should walk the freshest first."},
+   result: "Same walk (GPU 30%, 60 s, seeds 14 to 16, Windows machine, one session): the 128 most recently changed long programs saved 14.0 ± 2.0 [16, 12, 14]; the 128 least recently changed saved 5.7 ± 3.8 [4, 10, 3], although they are longer (29,189 against 26,356 instructions).", why: "A program that just improved still sits in a region with more to find; a program that resisted many walks is near a local optimum. 2.5× more per walk-second on fresh programs (public logs claimed about 9×). Production should walk the freshest programs first."},
   {id: "R19", keywords: ["annealing schedule", "reheating"], title: "Annealing that heats then cools (grow probability 2% → 0.05%)", area: "Local search", status: "had",
    refs: [["Public notebook: HYPERWALK", "https://www.kaggle.com/code/sefacicek46/santa-2026-hyperwalk-pollard-rho-lb-124-917"]],
    result: "Our walk already uses the same schedule.", why: "Nothing to add."},
