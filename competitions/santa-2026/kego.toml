@@ -9,7 +9,7 @@ slug = "santa-2026"
 plugin = "kego_plugin:Plugin"
 
 [jobs.crunch]
-description = "Rust engine pass over all 1,000 puzzles, keeping validated gains"
+description = "Rust engine pass over the puzzles (--max-length N in engine_flags: short programs only), keeping validated gains"
 command = "uv run python improve.py --seconds {seconds} --seed {seed} {engine_flags}"
 defaults = { seconds = "10", engine_flags = "--size-exponent 2" }
 repeat = true

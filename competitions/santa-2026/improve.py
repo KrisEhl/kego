@@ -24,10 +24,13 @@ def build_engine() -> None:
     subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=PATH_ENGINE, check=True)
 
 
-def write_tasks(puzzles: list[Puzzle], best: dict[str, dict], path: Path) -> None:
+def write_tasks(puzzles: list[Puzzle], best: dict[str, dict], path: Path, max_length: int = 0) -> None:
+    """One engine task per puzzle; with ``max_length``, only puzzles whose program is that short."""
     with open(path, "w") as file:
         for puzzle in puzzles:
             entry = best.get(puzzle.puzzle_id)
+            if max_length and entry and len(entry["program"]) > max_length:
+                continue
             task = {
                 "id": puzzle.puzzle_id,
                 "starting_values": list(puzzle.starting_values),
@@ -45,6 +48,9 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=2.0, help="search time per puzzle")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
+    parser.add_argument(
+        "--max-length", type=int, default=0, help="only programs at most this long (0: all), e.g. for CPU-only machines"
+    )
     parser.add_argument(
         "--ingest-only", action="store_true", help="skip the engine; ingest this seed's existing results"
     )
@@ -67,7 +73,7 @@ def main() -> None:
 def run_engine(
     puzzles: list[Puzzle], best: dict[str, dict], path_tasks: Path, path_results: Path, arguments: argparse.Namespace
 ) -> None:
-    write_tasks(puzzles, best, path_tasks)
+    write_tasks(puzzles, best, path_tasks, arguments.max_length)
     command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
     command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
     command += arguments.engine_flags
