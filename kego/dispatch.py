@@ -125,6 +125,8 @@ def dispatch(
         raise RuntimeError(f"rsync to {machine.name} ({machine.ssh}) failed")
     sha = git_sha(local_dir)
     remote = remote_launch_command(machine, cmd_args, run_id, git_sha_val=sha)
-    launched = runner(ssh_command(machine, remote))
+    # `ssh -f` stays in the background holding any inherited stdout/stderr; detach them so a
+    # caller piping our output (e.g. into `tail`) is not left waiting for the remote job.
+    launched = runner(ssh_command(machine, remote), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if getattr(launched, "returncode", 0) != 0:
         raise RuntimeError(f"ssh launch on {machine.name} ({machine.ssh}) failed")
