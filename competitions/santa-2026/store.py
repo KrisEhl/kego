@@ -1,6 +1,7 @@
 """The best program found so far for every puzzle, shared by all solvers and the engine.
 
-Stored in ``outputs/best_<puzzle set>.json`` as ``{puzzle_id: {"solver": ..., "program": [...]}}``;
+Stored in ``outputs/best_<puzzle set>.json`` as
+``{puzzle_id: {"solver": ..., "program": [...], "changed": unix time}}``;
 the scored set is seeded from the sample submission. ``frontier`` holds the same puzzles as
 ``scored`` in a separate store that may also take public programs (``seed_frontier.py``), so
 ``scored`` keeps measuring our own search alone. Every program is replayed by the validator
@@ -10,6 +11,7 @@ before it is saved, and the submission CSV is rewritten from the store.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from calculator import score_program
@@ -56,7 +58,11 @@ def offer(best: BestPrograms, puzzle: Puzzle, program: Program, solver: str) -> 
     if current is not None and len(program) >= len(current["program"]):
         return False
     score_program(puzzle, program)
-    best[puzzle.puzzle_id] = {"solver": solver, "program": [list(instruction) for instruction in program]}
+    best[puzzle.puzzle_id] = {
+        "solver": solver,
+        "program": [list(instruction) for instruction in program],
+        "changed": time.time(),
+    }
     return True
 
 

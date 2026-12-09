@@ -36,8 +36,8 @@ _next_device = itertools.count()
 _local = threading.local()
 
 
-def rebuild(request: dict, limits: dict[torch.device, threading.Semaphore], sample: int) -> dict:
-    """Answer one request (see the module docstring); ``sample`` as in ``LateralRebuilder.candidates``."""
+def rebuild(request: dict, limits: dict[torch.device, threading.Semaphore], settings: argparse.Namespace) -> dict:
+    """Answer one request (see the module docstring and ``--help`` for ``settings``)."""
     if not hasattr(_local, "rebuilder"):
         _local.rebuilder = LateralRebuilder(DEVICES[next(_next_device) % len(DEVICES)])
     rebuilder: LateralRebuilder = _local.rebuilder
@@ -45,17 +45,43 @@ def rebuild(request: dict, limits: dict[torch.device, threading.Semaphore], samp
     available = set(request["available"])
     target, limit = request["target"], request["limit"]
     with limits[rebuilder.device]:
-        values, costs = rebuilder.neighbourhood(available, limit)
-        options = rebuilder.candidates(target, values, costs, limit, request["max_cost"], keep=16, sample=sample)
-        if not options:
+        if settings.bloom:
+            values, costs, lookup = rebuilder.bloom_neighbourhood(available, limit, settings.sample or 1_000_000)
+        else:
+            values, costs = rebuilder.neighbourhood(available, limit)
+            lookup = None
+        max_cost = request["max_cost"]
+        options = rebuilder.candidates(
+            target,
+            values,
+            costs,
+            limit,
+            max_cost,
+            keep=16,
+            sample=0 if settings.bloom else settings.sample,
+            lookup=lookup,
+        )
+        plans = [(cost, [left, right], []) for cost, _, left, right in options]
+        if settings.deep:
+            plans += rebuilder.deep_plans(target, max_cost)
+        if not plans:
             return {"cost": None, "values": []}
-        cheapest = [option for option in options if option[0] == options[0][0]]
-        for cost, _, left, right in generator.sample(cheapest, min(4, len(cheapest))):
-            new_left = rebuilder.derive(left, available)
-            new_right = rebuilder.derive(right, available)
-            if new_left is not None and new_right is not None:
-                added = [value for value, _ in [*new_left, *new_right]]
-                return {"cost": cost, "values": list(dict.fromkeys(added))}
+        by_cost: dict[int, list] = {}
+        for plan in plans:
+            by_cost.setdefault(plan[0], []).append(plan)
+        tries = 0
+        for cost in sorted(by_cost):
+            group = by_cost[cost]
+            for _, leaves, chain in generator.sample(group, min(4, len(group))):
+                tries += 1
+                derived = [rebuilder.derive(leaf, available) for leaf in leaves]
+                if any(definitions is None for definitions in derived):
+                    continue
+                added = list(dict.fromkeys([value for definitions in derived for value, _ in definitions] + chain))
+                if 1 + len(added) <= max_cost:
+                    return {"cost": 1 + len(added), "values": added}
+            if tries >= 8:
+                break
     return {"cost": None, "values": []}
 
 
@@ -65,7 +91,7 @@ class Handler(socketserver.StreamRequestHandler):
             if not line.strip():
                 continue
             try:
-                answer = rebuild(json.loads(line), self.server.limits, self.server.sample)  # type: ignore[attr-defined]
+                answer = rebuild(json.loads(line), self.server.limits, self.server.settings)  # type: ignore[attr-defined]
             except Exception as error:  # noqa: BLE001 - one bad request must not end the connection
                 answer = {"cost": None, "values": [], "error": str(error)}
             self.wfile.write((json.dumps(answer) + "\n").encode())
@@ -80,6 +106,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--socket", default="/tmp/kego-rebuild.sock")
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent joins per device")
+    parser.add_argument("--deep", action="store_true", help="also try Horner and factor-offset shapes")
+    parser.add_argument("--bloom", action="store_true", help="two-step lookups through a Bloom filter (no sort)")
     parser.add_argument(
         "--sample", type=int, default=0, help="two-step values tried as the left operand per request (0: all)"
     )
@@ -87,7 +115,7 @@ def main() -> None:
     if os.path.exists(arguments.socket):
         os.unlink(arguments.socket)
     server = Server(arguments.socket, Handler)
-    server.sample = arguments.sample  # type: ignore[attr-defined]
+    server.settings = arguments  # type: ignore[attr-defined]
     server.limits = {device: threading.Semaphore(arguments.workers_per_device) for device in DEVICES}  # type: ignore[attr-defined]
     print(f"rebuild server on {arguments.socket} ({', '.join(map(str, DEVICES))})", flush=True)
     server.serve_forever()

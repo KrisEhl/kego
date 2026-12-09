@@ -23,6 +23,7 @@ import random
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,6 +132,17 @@ class ValueGraph:
         return program
 
 
+BLOOM_BITS = 29
+BLOOM_SIZE = 1 << BLOOM_BITS
+# Odd 63-bit multipliers for multiplicative hashing (the product wraps in int64).
+BLOOM_MULTIPLIERS = (0x5E3779B97F4A7C15, 0x2545F4914F6CDD1D)
+
+
+def _bloom_slots(values: torch.Tensor, multiplier: int) -> torch.Tensor:
+    """Bloom filter slots of ``values``: the top bits of a multiplicative hash."""
+    return ((values * multiplier) >> (63 - BLOOM_BITS)) & (BLOOM_SIZE - 1)
+
+
 class LateralRebuilder:
     """GPU join: the cheapest ways to write X = A op B with A, B at most two steps from a value set."""
 
@@ -172,7 +184,64 @@ class LateralRebuilder:
         costs = costs[order]
         first = torch.ones_like(values, dtype=torch.bool)
         first[1:] = values[1:] != values[:-1]
-        return values[first], costs[first]
+        values, costs = values[first], costs[first]
+        self.near, self.near_costs = values[costs <= 1], costs[costs <= 1]
+
+        def lookup(partner: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            index = torch.searchsorted(values, partner).clamp(max=values.numel() - 1)
+            return values[index] == partner, costs[index].to(torch.int16)
+
+        self.lookup = lookup
+        return values, costs
+
+    def bloom_neighbourhood(
+        self, available: set[int], limit: int, sample: int
+    ) -> tuple[torch.Tensor, torch.Tensor, Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]]:
+        """Like ``neighbourhood`` without sorting the two-step values: they go into a Bloom filter.
+
+        Returns the join's left operands (every value at most one step away and about ``sample``
+        random two-step values, cheapest cost not guaranteed for those) and a partner lookup: exact
+        for values at most one step away, Bloom (cost 2, rare false hits) for the rest."""
+        base = self._tensor(available)
+        one_step = torch.unique(self._combine(base, base, limit))
+        self.base, self.one_step, self.limit = base, one_step, limit
+        near = torch.cat([base, one_step])
+        near_costs = torch.cat([torch.zeros_like(base, dtype=torch.int8), torch.ones_like(one_step, dtype=torch.int8)])
+        near, order = torch.sort(near, stable=True)
+        near_costs = near_costs[order]
+        first = torch.ones_like(near, dtype=torch.bool)
+        first[1:] = near[1:] != near[:-1]
+        near, near_costs = near[first], near_costs[first]
+        if getattr(self, "bloom", None) is None:
+            self.bloom = torch.zeros(BLOOM_SIZE, dtype=torch.bool, device=self.device)
+        else:
+            self.bloom.zero_()
+        samples = []
+        rows = max(1, (1 << 27) // max(1, 5 * one_step.numel()))
+        for start in range(0, base.numel(), rows):
+            raw = self._combine(base[start : start + rows], one_step, limit)
+            for multiplier in BLOOM_MULTIPLIERS:
+                self.bloom[_bloom_slots(raw, multiplier)] = True
+            wanted = sample * min(rows, base.numel() - start) // max(1, base.numel())
+            if wanted and raw.numel():
+                samples.append(raw[torch.randint(raw.numel(), (wanted,), device=self.device)])
+        far = torch.cat(samples) if samples else near[:0]
+        left_values = torch.cat([near, far])
+        left_costs = torch.cat([near_costs, torch.full_like(far, 2, dtype=torch.int8)])
+        bloom = self.bloom
+
+        def lookup(partner: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            index = torch.searchsorted(near, partner).clamp(max=near.numel() - 1)
+            exact = near[index] == partner
+            in_bloom = torch.ones_like(exact)
+            for multiplier in BLOOM_MULTIPLIERS:
+                in_bloom &= bloom[_bloom_slots(partner, multiplier)]
+            in_bloom &= partner > 0
+            cost = torch.where(exact, near_costs[index].to(torch.int16), torch.full_like(partner, 2, dtype=torch.int16))
+            return exact | in_bloom, cost
+
+        self.near, self.near_costs, self.lookup = near, near_costs, lookup
+        return left_values, left_costs, lookup
 
     def candidates(
         self,
@@ -183,13 +252,23 @@ class LateralRebuilder:
         max_cost: int,
         keep: int,
         sample: int = 0,
+        lookup: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None = None,
     ) -> list[tuple[int, str, int, int]]:
         """Rebuilds ``(cost, op, left, right)`` of ``target`` with cost <= max_cost, cheapest first,
         at most ``keep`` per cost level (a random sample).
 
         ``sample``: pair every value at most one step away, but only about this many random two-step
         values, as the left operand A (0: all); B is still looked up in the whole set. A target's
-        five-instruction rebuilds usually come in many pairs, so the sample finds most of them."""
+        five-instruction rebuilds usually come in many pairs, so the sample finds most of them.
+
+        ``lookup``: partner -> (found, cost); by default an exact search of ``values``. A Bloom
+        lookup (``bloom_neighbourhood``) may report false partners, which ``derive`` then rejects."""
+        if lookup is None:
+
+            def lookup(partner: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                index = torch.searchsorted(values, partner).clamp(max=values.numel() - 1)
+                return values[index] == partner, costs[index].to(torch.int16)
+
         found: dict[int, list[tuple[str, int, int]]] = {}
         left_values, left_costs = values, costs
         far = torch.nonzero(costs == 2).flatten()
@@ -213,9 +292,9 @@ class LateralRebuilder:
             )
             for operator, partner, valid, layout in forms:
                 partner = torch.where(valid, partner, torch.zeros_like(partner))
-                index = torch.searchsorted(values, partner).clamp(max=values.numel() - 1)
-                hit = valid & (values[index] == partner) & (partner != target) & (a != target)
-                total = 1 + cost_a + costs[index].to(torch.int16)
+                found_partner, partner_cost = lookup(partner)
+                hit = valid & found_partner & (partner != target) & (a != target)
+                total = 1 + cost_a + partner_cost
                 hit &= total <= max_cost
                 if not bool(hit.any()):
                     continue
@@ -227,6 +306,82 @@ class LateralRebuilder:
                     pairs = zip(lefts, rights) if layout == "ab" else zip(rights, lefts)
                     found.setdefault(level, []).extend((operator, left, right) for left, right in pairs)
         return [(level, *rebuild) for level in sorted(found) for rebuild in found[level]]
+
+    def deep_plans(self, target: int, max_cost: int, keep: int = 8) -> list[tuple[int, list[int], list[int]]]:
+        """Rebuilds of ``target`` in shapes the two-step join cannot see, as ``(cost, leaves, chain)``:
+        the ``leaves`` are table values (two steps at most) still to derive, the ``chain`` the new
+        values above them in order (``target`` excluded). Uses the last neighbourhood (either kind).
+
+        * Horner: ``X = W op a``, ``W = V op b`` with ``a, b`` in the set and V at most two steps away.
+        * Factor offset: ``X = P +- a`` (or ``a - P``) with ``P = A * B``, A and B one step away.
+          The join misses these: P is three steps from the set.
+        """
+        base, limit = self.base, self.limit
+        plans: list[tuple[int, list[int], list[int]]] = []
+        if base.numel() == 0 or max_cost < 3:
+            return plans
+
+        # Horner: W from X and a, then V from W and b.
+        for _, w, valid_w, _ in self._partners(target, base):
+            valid_w = valid_w & (w > 0) & (w <= limit) & (w != target)
+            w_values = torch.unique(w[valid_w])
+            if w_values.numel() == 0:
+                continue
+            for _, v, valid_v, _ in self._partners_of(w_values[:, None], base[None, :]):
+                valid_v = valid_v & (v > 0) & (v <= limit)
+                v_flat = torch.where(valid_v, v, torch.zeros_like(v)).reshape(-1)
+                found, v_cost = self.lookup(v_flat)
+                total = v_cost + 2
+                hit = found & valid_v.reshape(-1) & (v_cost >= 1) & (total <= max_cost)
+                rows = torch.nonzero(hit).flatten()
+                if rows.numel() == 0:
+                    continue
+                rows = rows[torch.argsort(total[rows])][:keep]
+                columns = base.numel()
+                for row, cost in zip(rows.tolist(), total[rows].tolist()):
+                    plans.append((cost, [int(v_flat[row])], [int(w_values[row // columns])]))
+        # Factor offset: P = X - a, X + a or a - X, and P = A * B with A, B at most one step away.
+        near, near_costs = self.near, self.near_costs.to(torch.int16)
+        divisors_mask = near > 1
+        divisors, divisor_costs = near[divisors_mask], near_costs[divisors_mask]
+        products = torch.unique(torch.cat([target - base, target + base, base - target]))
+        products = products[(products > 1) & (products <= limit) & (products != target)]
+        chunk = max(1, (1 << 24) // max(1, divisors.numel()))
+        for start in range(0, products.numel(), chunk):
+            block = products[start : start + chunk]
+            divides = (block[:, None] % divisors[None, :] == 0) & (
+                divisors[None, :] * divisors[None, :] <= block[:, None]
+            )
+            pairs = torch.nonzero(divides)
+            if pairs.numel() == 0:
+                continue
+            product, divisor = block[pairs[:, 0]], divisors[pairs[:, 1]]
+            quotient = torch.div(product, divisor, rounding_mode="floor")
+            index = torch.searchsorted(near, quotient).clamp(max=near.numel() - 1)
+            found = near[index] == quotient
+            total = 2 + divisor_costs[pairs[:, 1]] + near_costs[index]
+            hit = found & (total <= max_cost) & (total >= 3)
+            rows = torch.nonzero(hit).flatten()
+            rows = rows[torch.argsort(total[rows])][:keep]
+            for row in rows.tolist():
+                p_value, a_value, b_value = int(product[row]), int(divisor[row]), int(quotient[row])
+                plans.append((int(total[row]), [a_value, b_value], [p_value]))
+        plans.sort(key=lambda plan: plan[0])
+        return plans
+
+    def _partners_of(self, value: torch.Tensor, a: torch.Tensor) -> list[tuple[str, torch.Tensor, torch.Tensor, bool]]:
+        """``_partners`` for a tensor of values (broadcast against ``a``)."""
+        limit = self.limit
+        safe_a = torch.where(a > 0, a, torch.ones_like(a))
+        safe_value = torch.where(value > 0, value, torch.ones_like(value))
+        return [
+            ("+", value - a, a < value, False),
+            ("-", a - value, a > value, False),
+            ("-", value + a, a <= limit - value, True),
+            ("*", torch.div(value, safe_a, rounding_mode="floor"), (a > 1) & (value % safe_a == 0), False),
+            ("/", torch.div(a, safe_value, rounding_mode="floor"), (a > value) & (a % safe_value == 0), False),
+            ("/", a * value, a <= torch.div(limit, safe_value, rounding_mode="floor"), True),
+        ]
 
     def _partners(self, value: int, a: torch.Tensor) -> list[tuple[str, torch.Tensor, torch.Tensor, bool]]:
         """For each operator form, the partner b with ``value = a op b`` (``swapped``: ``b op a``)."""
@@ -359,6 +514,11 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
     parser.add_argument("--limit", type=int, default=0, help="at most this many puzzles (0: all)")
     parser.add_argument("--chunks", type=int, default=4, help="kick the next chunk while the engine walks one")
+    parser.add_argument(
+        "--fresh-hours", type=float, default=0, help="walk only programs changed this recently (0: all; none: all)"
+    )
+    parser.add_argument("--gpu-deep", action="store_true", help="GPU moves also try Horner and factor-offset shapes")
+    parser.add_argument("--gpu-bloom", action="store_true", help="GPU moves look two-step values up in a Bloom filter")
     parser.add_argument("--store", choices=["scored", "frontier"], default="scored", help="which store to improve")
     parser.add_argument("--workers-per-device", type=int, default=3, help="concurrent kicks per GPU")
     parser.add_argument(
@@ -368,7 +528,7 @@ def main() -> None:
     parser.add_argument(
         "--gpu-walk-share", type=float, default=0.3, help="share of the walk spent on GPU rebuild moves (0: none)"
     )
-    arguments = parser.parse_args()
+    arguments, engine_flags = parser.parse_known_args()  # the rest goes to the engine
 
     build_engine()
     puzzles, best = load_set(arguments.store)
@@ -381,6 +541,11 @@ def main() -> None:
         and puzzle.value_limit <= LARGEST_GPU_LIMIT
     ]
     random.Random(arguments.seed).shuffle(selected)
+    if arguments.fresh_hours:
+        since = time.time() - 3600 * arguments.fresh_hours
+        fresh = [puzzle for puzzle in selected if best[puzzle.puzzle_id].get("changed", 0) >= since]
+        print(f"{len(fresh)} of {len(selected)} programs changed in the last {arguments.fresh_hours} h", flush=True)
+        selected = fresh or selected
     if arguments.limit:
         selected = selected[: arguments.limit]
     devices = (
@@ -416,7 +581,7 @@ def main() -> None:
                 handle.write(task_line(puzzle, best[puzzle.puzzle_id]["program"], seed_program) + "\n")
         command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
         command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed)]
-        command += ["--threads", str(arguments.threads)]
+        command += ["--threads", str(arguments.threads), *engine_flags]
         if arguments.kicks > 0:
             command += ["--walk-from-seed", "true"]
         if server is not None:
@@ -452,6 +617,7 @@ def main() -> None:
             "--sample",
             str(arguments.gpu_sample),
         ]
+        server_command += ["--deep"] * arguments.gpu_deep + ["--bloom"] * arguments.gpu_bloom
         server = subprocess.Popen(server_command)
         while not path_socket.exists():
             time.sleep(0.2)

@@ -77,3 +77,68 @@ def test_kick_keeps_the_program_valid(santa, toy):
     wide = graph.wide_program()
     wide_puzzle = dataclasses.replace(puzzle, registers=len(wide) + len(puzzle.starting_values))
     assert calculator.score_program(wide_puzzle, [tuple(instruction) for instruction in wide]) == len(graph.order())
+
+
+def one_step(values: set[int], target: int) -> bool:
+    """Whether ``target`` is ``a op b`` for some a, b in ``values``."""
+    for a in values:
+        for b in values:
+            if target in (a + b, a - b, a * b) or (b and a % b == 0 and a // b == target):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("shape", ["horner", "factor"])
+def test_deep_plans_build_the_target(santa, shape):
+    kick = santa["kick"]
+    rebuilder = kick.LateralRebuilder(kick.torch.device("cpu"))
+    available, limit = {2, 3, 5, 11}, 10**12
+    values, costs = rebuilder.neighbourhood(available, limit)
+    table = dict(zip(values.tolist(), costs.tolist()))
+    two_step = sorted(value for value, cost in table.items() if cost == 2)
+    one_steps = sorted(value for value, cost in table.items() if cost == 1)
+    if shape == "horner":  # X = (V * 11) + 5 with V two steps away
+        target = two_step[-1] * 11 + 5
+    else:  # X = A * B - 2 with A, B one step away
+        target = one_steps[-1] * one_steps[-2] - 2
+    assert target not in table
+    plans = rebuilder.deep_plans(target, max_cost=6)
+    assert plans
+    for cost, leaves, chain in plans:
+        derived = [rebuilder.derive(leaf, available) for leaf in leaves]
+        assert all(definitions is not None for definitions in derived)
+        built = set(available)
+        for definitions in derived:
+            for value, _ in definitions:
+                assert one_step(built, value)
+                built.add(value)
+        for value in chain:
+            assert one_step(built, value)
+            built.add(value)
+        assert one_step(built, target)
+        assert 1 + len({value for definitions in derived for value, _ in definitions} | set(chain)) <= cost
+
+
+def test_bloom_lookup_finds_every_exact_rebuild(santa):
+    kick = santa["kick"]
+    rebuilder = kick.LateralRebuilder(kick.torch.device("cpu"))
+    available, limit = {2, 3, 5, 11, 13}, 10**9
+    values, costs = rebuilder.neighbourhood(available, limit)
+    table = dict(zip(values.tolist(), costs.tolist()))
+    target = max(value for value, cost in table.items() if cost == 2) + max(v for v, c in table.items() if c == 1)
+    assert target not in table
+    exact = rebuilder.candidates(target, values, costs, limit, max_cost=9, keep=10**6)
+    left_values, left_costs, lookup = rebuilder.bloom_neighbourhood(available, limit, sample=0)
+    bloom = rebuilder.candidates(target, left_values, left_costs, limit, max_cost=9, keep=10**6, lookup=lookup)
+    near = {value for value, cost in table.items() if cost <= 1}
+
+    def normal(option):  # + and * are commutative: compare them as unordered pairs
+        cost, operator, left, right = option
+        return (cost, operator, *sorted((left, right))) if operator in "+*" else option
+
+    expected = {normal(option) for option in exact if option[2] in near or option[3] in near}
+    assert expected and expected <= {normal(option) for option in bloom}
+    plans = rebuilder.deep_plans(target, max_cost=6)
+    assert all(
+        rebuilder.derive(leaf, available) is not None or leaf not in table for _, leaves, _ in plans for leaf in leaves
+    )

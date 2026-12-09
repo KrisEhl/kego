@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from calculator import score_program
@@ -27,7 +28,7 @@ class Plugin(SolutionPlugin):
         _, best = load_set(PUZZLE_SET)
         for puzzle_id, program in solutions.items():
             if best.get(puzzle_id, {}).get("program") != program:
-                best[puzzle_id] = {"solver": "fleet", "program": program}
+                best[puzzle_id] = {"solver": "fleet", "program": program, "changed": time.time()}
         save(best, self.puzzles, PUZZLE_SET)
 
     def score(self, instance_id: str, solution: Any) -> float:
