@@ -139,14 +139,14 @@ footer{color:var(--grey);font-size:14px;border-top:1px solid var(--rule)}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script>
 {
-const UPDATED = "9 Dec 2026, 17:30";
+const UPDATED = "9 Dec 2026, 18:10";
 const BENCH_NOTE = "128 programs of 150+ instructions from our store, 60 s walk each, engine seeds 11, 12 and 13. Bars are the mean; the grey line spans the lowest to highest run. Striped bars are still running on omarchyd.";
 const BENCH = [
   {label: "Plain walk, no GPU", mean: 19.3, runs: [13, 26, 19]},
   {label: "GPU moves 30%, 1M sample", mean: 35.7, runs: [35, 35, 37], key: true},
   {label: "+ Horner and factor-offset shapes", mean: 35.0, runs: [30, 42, 33]},
   {label: "+ 50 ms per GPU request", mean: 38.3, runs: [35, 36, 44]},
-  {label: "+ 150 ms per GPU request", pending: true},
+  {label: "+ 150 ms per GPU request", mean: 25.3, runs: [28, 28, 20]},
   {label: "+ adaptive move mix (R25)", pending: true},
   {label: "+ register patience 2 (R24)", pending: true},
   {label: "+ register patience 6 (R24)", pending: true},
@@ -263,7 +263,7 @@ const ENTRIES = [
    refs: [["Public notebook: Deep Rebuild Annealing", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
    result: "Finds every rebuild the exact join finds (tested). Walk single runs: 11 alone, 8 with R12.", why: "Removes the sort that takes most of a request; false hits are rejected by the exact derivation. Not yet faster in the walk."},
   {id: "R17", keywords: ["throughput versus latency", "batched GPU requests"], title: "Request speed: does a faster GPU request save more?", area: "GPU speed", status: "worked",
-   refs: [], result: "Adding 50 ms to every request: 38.3 ± 4.9 [35, 36, 44] against 35.7 ± 1.2. The 150 ms arm is still running.", why: "A slower request did not save less, so request speed is not the bottleneck: hand-written kernels or 32-bit arithmetic are not worth building. Marked worked because it answered the question."},
+   refs: [], result: "Requests take about 53 ms. Adding 50 ms: 38.3 ± 4.9 [35, 36, 44]; adding 150 ms: 25.3 ± 4.6 [28, 28, 20]; none added: 35.7 ± 1.2.", why: "Doubling the request time costs nothing measurable, but four times as long loses about a third of the gain. We are on the flat part of the curve: hand-written kernels or 32-bit arithmetic would buy little; keeping requests under about 100 ms matters (relevant for the slower 2080 Ti)."},
   {id: "R18", keywords: ["restart scheduling", "bandit resource allocation"], title: "Walk the most recently changed programs first", area: "Scheduling", status: "planned",
    refs: [["Public notebook: Cut & Regrow", "https://www.kaggle.com/code/leoprovorov/cut-regrow-value-set-search-santa-2026"], ["Public notebook: Deep Rebuild Annealing (search logs)", "https://www.kaggle.com/code/goodpjw2008/santa-2026-deep-rebuild-annealing-lb-124-917"]],
    result: "Built (store records change times, kick.py --fresh-hours); not measured.", why: "Public logs: a just-changed program gave about 9× more per search hour than a stable one."},
