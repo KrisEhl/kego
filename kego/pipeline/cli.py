@@ -101,7 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", parents=[common], help="check current training runs")
 
-    sub.add_parser("ps", help="what is running on every fleet machine (processes, load, GPUs, MLflow runs)")
+    ps = sub.add_parser("ps", help="what is running on every fleet machine (processes, load, GPUs)")
+    ps.add_argument("--clean", action="store_true", help="mark MLflow runs no process backs (stale) KILLED")
 
     cancel = sub.add_parser("cancel", parents=[common], help="kill an active local, Ray, or fleet run")
     cancel.add_argument(
@@ -461,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "ps":
-        return run_ps()
+        return run_ps(clean=args.clean)
 
     task_name = getattr(args, "task", None) or detect_task()
 

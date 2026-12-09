@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kego.cli.commands.logs import resolve_run_machine
+from kego.cli.commands.ps import end_stale_runs
 from kego.fleet import Machine, load_fleet, machine_name
 from kego.fleet import repo_root as find_repo_root
 from kego.pipeline.runner import list_active_ray_jobs, stop_ray_job
@@ -199,4 +200,12 @@ def cancel_run(target_or_run_id: str | None, job_id: str | None, task_name: str)
 
     if not cancel_remote(machine):
         print(f"No matching active run found on {machine.name}.")
+        return 0
+    # A killed job never ends its MLflow run; end the runs its processes no longer back.
+    time.sleep(_KILL_GRACE_SECONDS / 4)
+    ended = 0
+    with contextlib.suppress(Exception):
+        ended = end_stale_runs([machine])
+    if ended:
+        print(f"[{machine.name}] marked {ended} MLflow run(s) KILLED")
     return 0
