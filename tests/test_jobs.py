@@ -35,8 +35,10 @@ def test_render_fills_placeholders_and_drops_empty_values():
     assert "" not in argv  # empty init_flag disappears
     warm = train.render({"init_flag": "--init-checkpoint registry:12"}, seed=7)
     assert warm[-2:] == ["--init-checkpoint", "registry:12"]
-    crunch = load_jobs(SANTA)["crunch"].render({}, seed=41)
+    crunch = load_jobs(SANTA)["crunch"].render({"engine_flags": ""}, seed=41)
     assert crunch == ["uv", "run", "python", "improve.py", "--seconds", "10", "--seed", "41"]
+    weighted = load_jobs(SANTA)["crunch"].render({}, seed=41)
+    assert weighted[-2:] == ["--size-exponent", "2"]
 
 
 def test_render_names_a_missing_placeholder():

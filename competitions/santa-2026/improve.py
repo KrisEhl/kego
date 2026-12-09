@@ -2,13 +2,13 @@
 
 uv run python improve.py --seconds 2
 uv run python improve.py --puzzle-set practice --seconds 1 --seed 7
+uv run python improve.py --seconds 10 --size-exponent 2   # unknown options go to the engine
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -45,11 +45,11 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=2.0, help="search time per puzzle")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=0, help="engine threads (0: all cores)")
-    parser.add_argument("--engine-flags", default="", help='extra engine flags, e.g. "--beam 100:0.18:72:96"')
     parser.add_argument(
         "--ingest-only", action="store_true", help="skip the engine; ingest this seed's existing results"
     )
-    arguments = parser.parse_args()
+    arguments, engine_flags = parser.parse_known_args()
+    arguments.engine_flags = engine_flags
 
     if not arguments.ingest_only:
         build_engine()
@@ -70,7 +70,7 @@ def run_engine(
     write_tasks(puzzles, best, path_tasks)
     command = [str(PATH_BINARY), "--input", str(path_tasks), "--output", str(path_results)]
     command += ["--seconds", str(arguments.seconds), "--seed", str(arguments.seed), "--threads", str(arguments.threads)]
-    command += shlex.split(arguments.engine_flags)
+    command += arguments.engine_flags
     completed = subprocess.run(command)
     if completed.returncode != 0:
         # Results are written as each puzzle finishes: keep what is there.

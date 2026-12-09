@@ -15,6 +15,9 @@ pub struct Task {
     pub registers: usize,
     #[serde(default)]
     pub program: Option<Vec<Instruction>>,
+    /// An extra seed that need not fit the registers (e.g. a recombined value set).
+    #[serde(default)]
+    pub seed_program: Option<Vec<Instruction>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -26,14 +29,23 @@ pub struct Solution {
 
 /// Values the program computes, in order; `Err` if any instruction is illegal or a target is missed.
 pub fn replay(task: &Task, program: &[Instruction]) -> Result<Vec<Value>, String> {
-    let mut registers: Vec<Option<Value>> = vec![None; task.registers];
+    replay_with_registers(task, program, task.registers)
+}
+
+/// [`replay`] on a machine with `width` registers.
+pub fn replay_with_registers(
+    task: &Task,
+    program: &[Instruction],
+    width: usize,
+) -> Result<Vec<Value>, String> {
+    let mut registers: Vec<Option<Value>> = vec![None; width];
     for (index, &value) in task.starting_values.iter().enumerate() {
         registers[index] = Some(value);
     }
     let mut computed = Vec::with_capacity(program.len());
     for (step, (symbol, left, right, destination)) in program.iter().enumerate() {
         let operator = Operator::from_symbol(symbol).ok_or(format!("step {step}: bad operator"))?;
-        if *left >= task.registers || *right >= task.registers || *destination >= task.registers {
+        if *left >= width || *right >= width || *destination >= width {
             return Err(format!("step {step}: register out of range"));
         }
         let (Some(a), Some(b)) = (registers[*left], registers[*right]) else {

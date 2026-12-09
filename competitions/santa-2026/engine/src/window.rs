@@ -120,6 +120,7 @@ pub fn window_search(
             // Registers are checked exactly after splicing; inside the window they do not bind.
             registers: live_in.len() + size + 4,
             program: None,
+            seed_program: None,
         };
         let sub_problem = Problem::new(&sub_task);
         let mut sub_best_length = size;

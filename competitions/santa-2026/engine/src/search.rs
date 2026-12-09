@@ -15,7 +15,7 @@ use crate::arithmetic::{Definition, Value, find_definition, partner_candidates};
 use crate::beam::{self, BeamSettings};
 use crate::closure::ClosurePool;
 use crate::pool::{Pool, RepairSettings, Repairer};
-use crate::puzzle::{Instruction, Task, replay};
+use crate::puzzle::{Instruction, Task, replay, replay_with_registers};
 use crate::random::Random;
 use crate::schedule::Graph;
 use crate::triples::TripleSet;
@@ -99,6 +99,8 @@ pub struct Settings {
     pub seeds_with_input: bool,
     /// Start the walk from the best constructed seed even when an input program is given.
     pub walk_from_seed: bool,
+    /// Also return the walk's final state (near-best, for recombination) as `Outcome::final_program`.
+    pub emit_final: bool,
     /// When set, every swap on a register-checked program is undone if the program its derivations
     /// give in the last fitting order needs more than `registers + margin` registers.
     pub walk_register_gate: Option<usize>,
@@ -174,6 +176,7 @@ impl Default for Settings {
             walk_register_check_min: 8,
             seeds_with_input: false,
             walk_from_seed: false,
+            emit_final: false,
             walk_register_gate: None,
             window_share: 0.0,
             window_size: (30, 50),
@@ -1359,6 +1362,7 @@ pub struct Outcome {
     pub program: Option<Vec<Instruction>>,
     pub start_length: Option<usize>,
     pub iterations: u64,
+    pub final_program: Option<Vec<Instruction>>,
 }
 
 /// Improve `task`'s program for `seconds`; returns the best valid program found if it beats the input.
@@ -1378,6 +1382,20 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             "input".into(),
             construct_from(&problem, settings, values, &mut random),
         ));
+    }
+    if let Some(program) = &task.seed_program {
+        let width = program
+            .iter()
+            .map(|&(_, left, right, destination)| left.max(right).max(destination) + 1)
+            .max()
+            .unwrap_or(0)
+            .max(task.registers);
+        if let Ok(values) = replay_with_registers(task, program, width) {
+            seeds.push((
+                "seed program".into(),
+                construct_from(&problem, settings, &values, &mut random),
+            ));
+        }
     }
     let build_seeds = replayed.is_none() || settings.seeds_with_input;
     if build_seeds {
@@ -1439,6 +1457,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
     }
     let mut seed_nodes = seed_nodes;
     let mut walk_iterations = 0;
+    let mut final_program = None;
     if settings.triple_walk_share > 0.0 {
         // The input program is known to fit the registers; prefer it unless a seed is shorter.
         let (walk_seed, reference_order) = match &input_nodes {
@@ -1467,6 +1486,9 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         }
         seed_nodes = nodes;
         (current_peak, current_objective) = evaluate(&problem, settings, &seed_nodes, &mut random);
+        if settings.emit_final && current_peak <= problem.registers {
+            final_program = emit(task, &problem, &seed_nodes, &mut random);
+        }
     }
     if settings.window_share > 0.0 {
         let current = best_program.clone().or_else(|| task.program.clone());
@@ -1582,6 +1604,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         program: best_program,
         start_length,
         iterations: iterations + walk_iterations,
+        final_program,
     }
 }
 
@@ -1603,6 +1626,7 @@ mod tests {
             value_limit,
             registers: 48,
             program: None,
+            seed_program: None,
         }
     }
 

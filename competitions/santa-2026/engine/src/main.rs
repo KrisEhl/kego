@@ -60,6 +60,7 @@ fn parse_arguments() -> Arguments {
             "--seed" => arguments.seed = value.parse().expect("--seed"),
             "--threads" => arguments.threads = value.parse().expect("--threads"),
             "--size-exponent" => arguments.size_exponent = value.parse().expect("--size-exponent"),
+            "--emit-final" => arguments.settings.emit_final = value.parse().expect("--emit-final"),
             "--walk-from-seed" => {
                 arguments.settings.walk_from_seed = value.parse().expect("--walk-from-seed")
             }
@@ -239,6 +240,16 @@ fn main() {
             return;
         };
         let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(program) = &outcome.final_program {
+            let solution = Solution {
+                id: format!("{}#final", task.id),
+                start_length: outcome.start_length,
+                program: program.clone(),
+            };
+            let line = serde_json::to_string(&solution).expect("serialize");
+            let mut writer = writer.lock().expect("writer lock");
+            writeln!(writer, "{line}").expect("write");
+        }
         if let Some(program) = outcome.program {
             let gain = outcome
                 .start_length
