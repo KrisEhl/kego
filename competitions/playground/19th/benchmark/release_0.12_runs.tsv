@@ -1,0 +1,32 @@
+dataset	size	mode	run_id	note
+fraud	1000	instant	01a260de-c343-7752-8bb5-976651bc2740
+fraud	1000	standard	01a260de-c78e-7836-9068-85dc267e7751
+fraud	1000	high	01a260de-cc04-7a4b-bfad-b3cbbd0d3e5a
+fraud	1000	ultra	01a260de-d0b5-7b74-8762-b6200e600688
+fraud	5000	instant	01a260de-d588-7409-a729-e31ff87f58f9
+fraud	5000	standard	01a260de-da1c-70fb-bafa-62c4980ac7f1
+fraud	5000	high	01a260de-debc-7aae-8298-650884cec510
+fraud	5000	ultra	01a260de-e37e-76f4-b70d-bd49eb19134e
+fraud	20000	instant	01a260de-e85d-7dd8-a7bd-002e8eaad308
+fraud	20000	standard	01a260de-ed02-79aa-a43a-5dd61af8faf3
+fraud	20000	high	01a260de-f185-700f-b8d4-7afaf887a25a
+fraud	20000	ultra	01a260de-f632-7b49-a56b-966ce7a5e811
+fraud	100000	instant	01a260de-fae8-7186-8824-c8f185c56b38
+fraud	100000	standard	01a260de-ff6e-7eb5-87d6-89723e97ebaf
+fraud	100000	high	01a260df-03e0-7521-9312-9655dd2888cd
+fraud	100000	ultra	01a260df-0891-77fc-b864-f5e68bbf0635
+fraud	200000	instant	01a260df-0d42-7c10-88f7-6a99c3398037
+fraud	200000	standard	01a260df-11bb-7bd0-b098-0fabed2027ec
+fraud	200000	high	01a260df-1635-7625-b58c-0c792fbe7bb6
+fraud	200000	ultra	01a260df-1ae6-71b6-90a9-23524d7f14b2
+fraud	599960	standard	01a260df-1f90-712a-891d-8e5733723466
+heart	100	standard	01a260df-2405-7f2c-ade1-775dba5cbc26
+heart	250	standard	01a260df-285e-75ef-a321-3d294678aac9
+heart	500	standard	01a260df-2d22-7e78-ac28-f2571e7b370b
+heart	700	standard	01a260df-31dd-74e6-8f28-13056ff91b6c
+heart	2000	standard	01a260df-372b-76ce-8c2f-132bd7100236
+heart	5000	standard	01a260df-3aed-78b7-8460-ad2daba71532
+heart	20000	standard	01a260df-3f0d-7c47-9747-fd93636329c3
+fraud	5000	instant	01a260ed-43f3-7a98-8e04-249c34e5277f	repeat
+fraud	5000	standard	01a260ed-4864-7f37-b9fa-d153f1c2b255	repeat
+heart	250	standard	01a260ed-4d1f-78b5-ac31-a6b3fc8a7150	repeat

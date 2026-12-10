@@ -21,6 +21,79 @@ early stopping. One-page overview of both datasets (no quantum comparison):
   0.002 AUC of each other at every size tested; ultra takes up to 10x longer for no clear gain.
 - Leads are small in absolute terms: at most +0.007 AUC on heart and +0.010 on fraud.
 
+# Re-run on 19th 0.12 (2026-12-10)
+
+19th announced release 0.12.1 with "up to 15-16% lower error" on imbalanced data, Instant "~12%+"
+and Standard "~7-8%" lower error, and faster Turbo and Warpspeed models. We re-ran the same
+training files (byte-identical uploads) on the new release (training recipe `oracle-0.12.0`, model
+runtime `tfp-runtime-0.13`; November was `oracle-0.11.10`) and scored on the same holdouts.
+`compare-release` bootstraps each new model against the November model trained on the same rows.
+Source: `benchmark/<dataset>/results/release_comparison.csv`.
+
+## Summary
+
+- **Accuracy barely moved.** Across the 15 old/new Fast pairs scored so far (8 Warpspeed pairs agree), holdout AUC changed by -0.0019
+  to +0.0023. The largest error reduction (1 - AUC) is 2.4%, far below the advertised 7-16%.
+- **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-20,000 rows).
+- **Instant got worse at 1,000 rows** (-0.0019, outside noise) and better at 5,000 (+0.0015).
+- **Standard is slightly better** (+0.0005 to +0.0009 on fraud, +0.0000 to +0.0006 on heart).
+- **Nothing changes the comparison with classical models.** 19th's leads were +0.003 to +0.010
+  AUC where it led; these shifts are too small to move any size from "ahead", "tie" or "behind".
+- **Training is deterministic.** Three repeat runs (fraud 5,000 instant and standard, heart 250
+  standard) produced byte-identical model files, so the differences above are the release, not
+  run-to-run noise. The bootstrap intervals therefore cover all the uncertainty there is for a
+  given training sample.
+- **Models got bigger and slower, not faster.** Standard Fast files grew from 0.65 MB to 26.6 MB
+  (npz) and 19th's own 1,000-row estimate from 1.3 ms to 21 ms; instant from 0.13 MB to 5.1 MB.
+  Measured locally with the bundled `predict.py`, standard Fast is 2.4x slower than in November,
+  instant 2x and Warpspeed 1.3x; high is unchanged. The "Turbo matches Fast at 2x speed" and
+  "Warpspeed 15-35x faster" claims hold relative to the new, heavier Fast model, not to November's.
+- **Training got faster at scale.** Ultra at 200,000 rows took 8 minutes (32 in November); standard
+  on 599,960 rows took 2 minutes (5).
+- **New generic warning on every run**, including instant and standard: "Additional training
+  limitation recorded; review the data and model suitability before relying on predictions."
+
+## Old vs new, same training rows (Fast model)
+
+| Dataset | Mode | Rows | Nov (0.11) | Dec (0.12) | Gain | 95% interval | Error reduction |
+|---|---|---:|---:|---:|---:|---|---:|
+| fraud | instant | 1,000 | 0.8977 | 0.8958 | -0.0019 | -0.0027 to -0.0012 | -1.9% |
+| fraud | instant | 5,000 | 0.9345 | 0.9360 | +0.0015 | +0.0007 to +0.0022 | +2.2% |
+| fraud | instant | 20,000 | 0.9404 | 0.9408 | +0.0004 | -0.0000 to +0.0009 | +0.7% |
+| fraud | standard | 1,000 | 0.8958 | 0.8967 | +0.0009 | +0.0005 to +0.0014 | +0.9% |
+| fraud | standard | 5,000 | 0.9358 | 0.9363 | +0.0005 | +0.0002 to +0.0008 | +0.8% |
+| fraud | high | 1,000 | 0.8958 | 0.8958 | -0.0000 | -0.0001 to -0.0000 | -0.0% |
+| fraud | high | 5,000 | 0.9361 | 0.9361 | -0.0000 | -0.0000 to +0.0000 | -0.0% |
+| fraud | high | 20,000 | 0.9409 | 0.9409 | -0.0000 | -0.0000 to -0.0000 | -0.0% |
+| fraud | ultra | 1,000 | 0.8943 | 0.8965 | +0.0023 | +0.0018 to +0.0027 | +2.1% |
+| heart | standard | 100 | 0.9597 | 0.9602 | +0.0005 | -0.0002 to +0.0013 | +1.3% |
+| heart | standard | 250 | 0.9628 | 0.9634 | +0.0006 | -0.0003 to +0.0015 | +1.6% |
+| heart | standard | 500 | 0.9644 | 0.9645 | +0.0001 | -0.0004 to +0.0006 | +0.3% |
+| heart | standard | 700 | 0.9639 | 0.9642 | +0.0003 | -0.0003 to +0.0008 | +0.8% |
+| heart | standard | 2,000 | 0.9650 | 0.9656 | +0.0006 | -0.0000 to +0.0012 | +1.7% |
+| heart | standard | 5,000 | 0.9664 | 0.9664 | +0.0000 | -0.0008 to +0.0009 | +0.1% |
+
+Warpspeed pairs (instant, standard and high at 1,000-20,000 rows) move the same way, within 0.0005
+of the Fast gains. Error reduction is the relative drop in 1 - AUC; 19th does not say which error
+measure its percentages use.
+
+**Not yet scored** (19th had them queued or stuck in download packaging for over 45 minutes): fraud
+100,000 rows (instant, standard, high, ultra), 200,000 rows (all modes), 599,960 standard, 5,000
+and 20,000 ultra, 20,000 standard, heart 20,000. Run IDs are in `benchmark/release_0.12_runs.tsv`.
+
+## Model size and speed (Fast, fraud 5,000 rows)
+
+| Mode | npz file Nov -> Dec | 19th estimate, 1,000 rows, Nov -> Dec | Local `predict.py`, ms per 1,000 rows, Nov -> Dec |
+|---|---|---|---|
+| Instant | 0.13 -> 5.1 MB | 0.5 -> 4.5 ms | 32 -> 67 |
+| Standard | 0.65 -> 26.6 MB | 1.3 -> 21.3 ms | 70 -> 167 |
+| High | 0.58 -> 0.78 MB | 1.3 -> 1.3 ms | 83 -> 84 |
+| Ultra (1,000 rows) | 5.6 -> 26.6 MB | 8.8 -> 21.3 ms | 148 -> 175 |
+| Standard Warpspeed | | 0.32 -> 0.84 ms | 28 -> 37 |
+
+Local times are the marginal cost per 1,000 rows (21,000-row minus 1,000-row call, best of 3)
+through the bundle's own `predict.py`, which includes JSON parsing.
+
 # Card fraud (Playground S6E11)
 
 Data: `train.csv`, 699,960 rows, 24 raw features (19 numeric/boolean, 5 categorical), 1.67%

@@ -19,10 +19,17 @@ Usage:
   uv run python benchmark_services.py --dataset fraud compare --mode high --variant fast
   uv run python benchmark_services.py --dataset fraud summary
   uv run python benchmark_services.py --dataset heart score-rimay
+  uv run python benchmark_services.py --dataset fraud score --mode high --size 5000 --release 0.12
+  uv run python benchmark_services.py --dataset fraud compare-release --release 0.12 --mode high
 
 Targets are stored as 0/1. A predictions CSV has columns `id` and `probability` (of target 1).
 19th holdout predictions live at predictions/pred_<size>_<mode>_<variant>.csv and are scored as
 service `19th_<mode>` (Fast) or `19th_<mode>_<variant>` (Turbo, Warpspeed).
+
+`--release` marks runs on a later 19th release (e.g. 0.12, recipe oracle-0.12.0). Without it,
+files and services refer to the original runs (2026-11-26, recipe oracle-0.11.10). A release
+adds `_v<release>` to the prediction file name and the service label, so both stay side by side;
+`compare-release` bootstraps a release against the original runs.
 """
 
 import argparse
@@ -138,13 +145,23 @@ class DatasetConfig:
     def cache_directory(self) -> Path:
         return self.directory / "cache"
 
-    def service_predictions_path(self, size: int, mode: str, variant: str) -> Path:
-        return self.predictions_directory / f"pred_{size}_{mode}_{variant}.csv"
+    @property
+    def release_comparison_path(self) -> Path:
+        return self.results_directory / "release_comparison.csv"
+
+    def service_predictions_path(self, size: int, mode: str, variant: str, release: str | None = None) -> Path:
+        return self.predictions_directory / f"pred_{size}_{mode}_{variant}{release_suffix(release)}.csv"
 
 
-def service_name(mode: str, variant: str) -> str:
+def release_suffix(release: str | None) -> str:
+    """File and service suffix of a 19th release; empty for the original runs."""
+    return f"_v{release}" if release else ""
+
+
+def service_name(mode: str, variant: str, release: str | None = None) -> str:
     """Service label in the score tables: 19th_<mode> for Fast, 19th_<mode>_<variant> otherwise."""
-    return f"19th_{mode}" if variant == DEFAULT_VARIANT else f"19th_{mode}_{variant}"
+    base = f"19th_{mode}" if variant == DEFAULT_VARIANT else f"19th_{mode}_{variant}"
+    return base + release_suffix(release)
 
 
 HEART = DatasetConfig(
@@ -685,10 +702,10 @@ def load_service_predictions(holdout: pd.DataFrame, predictions_path: Path) -> n
     return merged["probability"].to_numpy()
 
 
-def score(config: DatasetConfig, mode: str, variant: str, size: int, note: str) -> None:
+def score(config: DatasetConfig, mode: str, variant: str, size: int, note: str, release: str | None) -> None:
     """Score a 19th holdout predictions file (columns: id, probability)."""
-    service = service_name(mode, variant)
-    predictions_path = config.service_predictions_path(size, mode, variant)
+    service = service_name(mode, variant, release)
+    predictions_path = config.service_predictions_path(size, mode, variant, release)
     holdout = load_holdout(config)
     probabilities = pd.Series(load_service_predictions(holdout, predictions_path))
     scores = score_probabilities(config, holdout, probabilities)
@@ -758,7 +775,7 @@ def classical_predictions_for(config: DatasetConfig, size: int, holdout: pd.Data
     return predictions
 
 
-def compare(config: DatasetConfig, mode: str, variant: str) -> None:
+def compare(config: DatasetConfig, mode: str, variant: str, release: str | None) -> None:
     """Paired bootstrap of a service against the better classical model at each size.
 
     The classical prediction is the mean over seeds, and the better of LightGBM and logistic
@@ -769,9 +786,9 @@ def compare(config: DatasetConfig, mode: str, variant: str) -> None:
     generator = np.random.default_rng(0)
     resamples = [generator.integers(0, len(labels), len(labels)) for _ in range(config.bootstrap_resamples)]
     rows = []
-    service = service_name(mode, variant)
+    service = service_name(mode, variant, release)
     for size in config.sample_sizes:
-        predictions_path = config.service_predictions_path(size, mode, variant)
+        predictions_path = config.service_predictions_path(size, mode, variant, release)
         if not predictions_path.exists():
             print(f"  size={size}: no predictions at {predictions_path}, skipped")
             continue
@@ -810,6 +827,65 @@ def compare(config: DatasetConfig, mode: str, variant: str) -> None:
     print(f"  Saved {config.comparison_path}")
 
 
+def compare_release(config: DatasetConfig, mode: str, variant: str, release: str) -> None:
+    """Paired bootstrap of a later 19th release against the original runs, size by size.
+
+    Both releases trained on the same sample and are scored on the same holdout rows, so each
+    resample's AUC difference isolates the release (plus 19th's run-to-run noise, which is not
+    measured). Error is 1 - AUC; `error_reduction` is the relative drop in it.
+    """
+    holdout = load_holdout(config)
+    labels = holdout[LABEL_COLUMN].to_numpy()
+    generator = np.random.default_rng(0)
+    resamples = [generator.integers(0, len(labels), len(labels)) for _ in range(config.bootstrap_resamples)]
+    service = service_name(mode, variant, release)
+    rows = []
+    for size in config.sample_sizes:
+        new_path = config.service_predictions_path(size, mode, variant, release)
+        old_path = config.service_predictions_path(size, mode, variant)
+        if not (new_path.exists() and old_path.exists()):
+            continue
+        new_probabilities = load_service_predictions(holdout, new_path)
+        old_probabilities = load_service_predictions(holdout, old_path)
+        deltas = np.array(
+            [
+                roc_auc_score(labels[index], new_probabilities[index])
+                - roc_auc_score(labels[index], old_probabilities[index])
+                for index in resamples
+            ]
+        )
+        low, high = np.percentile(deltas, [2.5, 97.5])
+        new_auc = roc_auc_score(labels, new_probabilities)
+        old_auc = roc_auc_score(labels, old_probabilities)
+        rows.append(
+            {
+                "size": size,
+                "service": service,
+                "mode": mode,
+                "variant": variant,
+                "release": release,
+                "old_auc": old_auc,
+                "new_auc": new_auc,
+                "gain": float(deltas.mean()),
+                "gain_low": float(low),
+                "gain_high": float(high),
+                "probability_new_better": float((deltas > 0).mean()),
+                "error_reduction": 1 - (1 - new_auc) / (1 - old_auc),
+            }
+        )
+        print(
+            f"  size={size:>7d}  {old_auc:.4f} -> {new_auc:.4f}  gain={deltas.mean():+.4f}"
+            f"  95% [{low:+.4f}, {high:+.4f}]  error {rows[-1]['error_reduction']:+.1%}"
+        )
+    config.results_directory.mkdir(parents=True, exist_ok=True)
+    table = pd.DataFrame(rows)
+    if config.release_comparison_path.exists():
+        existing = pd.read_csv(config.release_comparison_path)
+        table = pd.concat([existing[existing["service"] != service], table], ignore_index=True)
+    table.sort_values(["service", "size"]).to_csv(config.release_comparison_path, index=False)
+    print(f"  Saved {config.release_comparison_path}")
+
+
 def summary(config: DatasetConfig) -> None:
     """Print classical and service scores side by side by training size."""
     columns = ["model", "size", *config.score_columns]
@@ -840,12 +916,18 @@ def main() -> None:
     subparsers.add_parser("summary")
     subparsers.add_parser("xgboost-submission")
     compare_parser = subparsers.add_parser("compare")
+    compare_release_parser = subparsers.add_parser("compare-release")
     score_parser = subparsers.add_parser("score")
     score_parser.add_argument("--size", type=int, required=True)
     score_parser.add_argument("--note", default="")
-    for service_parser in [compare_parser, score_parser]:
+    for service_parser in [compare_parser, compare_release_parser, score_parser]:
         service_parser.add_argument("--mode", choices=TRAINING_MODES, default=DEFAULT_MODE)
         service_parser.add_argument("--variant", choices=MODEL_VARIANTS, default=DEFAULT_VARIANT)
+        service_parser.add_argument(
+            "--release",
+            required=service_parser is compare_release_parser,
+            help="19th release of the runs, e.g. 0.12 (default: the original 2026-11-26 runs)",
+        )
     arguments = parser.parse_args()
     config = DATASETS[arguments.dataset]
     optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -857,9 +939,11 @@ def main() -> None:
     elif arguments.command == "score-rimay":
         score_rimay(config)
     elif arguments.command == "score":
-        score(config, arguments.mode, arguments.variant, arguments.size, arguments.note)
+        score(config, arguments.mode, arguments.variant, arguments.size, arguments.note, arguments.release)
     elif arguments.command == "compare":
-        compare(config, arguments.mode, arguments.variant)
+        compare(config, arguments.mode, arguments.variant, arguments.release)
+    elif arguments.command == "compare-release":
+        compare_release(config, arguments.mode, arguments.variant, arguments.release)
     elif arguments.command == "summary":
         summary(config)
     elif arguments.command == "xgboost-submission":

@@ -23,6 +23,9 @@ Usage:
       --bundle model_bundle.zip --expected-sha256 <bundle sha256 from get_results>
   uv run python nineteenth_workflow.py --dataset fraud predict-test --size 599960 \\
       --bundle model_bundle.zip --expected-sha256 <sha256>
+
+Pass `--release 0.12` to predict with a model from a later 19th release; its bundle and
+predictions get a `_v0.12` suffix so the original runs are kept.
 """
 
 import argparse
@@ -44,6 +47,7 @@ from benchmark_services import (
     TRAINING_MODES,
     DatasetConfig,
     load_holdout,
+    release_suffix,
 )
 
 POSITIVE_LABEL_VALUE = 1
@@ -51,7 +55,12 @@ POSITIVE_LABEL_VALUE = 1
 # SHA-256 over the bundle's *.py and requirements.txt (sorted relative path + bytes). This is
 # the oracle_numpy.v1 runtime (tfp-runtime-0.12) reviewed on 2026-11-26: standard library and
 # numpy only, no network, subprocess or eval. A bundle with other code is refused until reviewed.
-REVIEWED_BUNDLE_CODE_SHA256 = {"825c4a65bb5ecea9aa8ea2e7c7767a166b595c30c90881613db5005f9fa80c57"}
+# The second is the 0.12 release bundle (tfp-runtime-0.13, inference interface v8) reviewed on
+# 2026-12-10: only predict.py changed, adding interface v8 and derived-feature column listing.
+REVIEWED_BUNDLE_CODE_SHA256 = {
+    "825c4a65bb5ecea9aa8ea2e7c7767a166b595c30c90881613db5005f9fa80c57",
+    "5c06dd14bac5d8ae242586eb1d9bfb3e30ef0673f5bfbe9381f30690662178de",
+}
 
 
 def uploads_directory(config: DatasetConfig) -> Path:
@@ -141,13 +150,19 @@ def upload(config: DatasetConfig, size: int, url: str) -> None:
 
 
 def unpack_verified_bundle(
-    config: DatasetConfig, size: int, mode: str, variant: str, bundle_zip: Path, expected_sha256: str
+    config: DatasetConfig,
+    size: int,
+    mode: str,
+    variant: str,
+    bundle_zip: Path,
+    expected_sha256: str,
+    release: str | None,
 ) -> Path:
     """Check the bundle checksum and code version, then unpack it under benchmark/<dataset>/models."""
     actual_sha256 = file_sha256(bundle_zip)
     if actual_sha256 != expected_sha256:
         raise ValueError(f"Bundle checksum {actual_sha256} does not match get_results' {expected_sha256}")
-    bundle_directory = models_directory(config) / f"train_{size}_{mode}_{variant}"
+    bundle_directory = models_directory(config) / f"train_{size}_{mode}_{variant}{release_suffix(release)}"
     bundle_directory.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(bundle_zip) as archive:
         for member in archive.namelist():
@@ -185,27 +200,41 @@ def run_bundle(config: DatasetConfig, bundle_directory: Path, frame: pd.DataFram
     return np.array([row["event_probability"] for row in predictions], dtype=float)
 
 
-def predict(config: DatasetConfig, size: int, mode: str, variant: str, bundle_zip: Path, expected_sha256: str) -> None:
+def predict(
+    config: DatasetConfig,
+    size: int,
+    mode: str,
+    variant: str,
+    bundle_zip: Path,
+    expected_sha256: str,
+    release: str | None,
+) -> None:
     """Predict the holdout and save benchmark/<dataset>/predictions/pred_<size>_<mode>_<variant>.csv."""
-    bundle_directory = unpack_verified_bundle(config, size, mode, variant, bundle_zip, expected_sha256)
+    bundle_directory = unpack_verified_bundle(config, size, mode, variant, bundle_zip, expected_sha256, release)
     holdout = load_holdout(config)
     probabilities = run_bundle(config, bundle_directory, holdout, "holdout")
     config.predictions_directory.mkdir(parents=True, exist_ok=True)
-    output_path = config.service_predictions_path(size, mode, variant)
+    output_path = config.service_predictions_path(size, mode, variant, release)
     pd.DataFrame({"id": holdout["id"], "probability": probabilities}).to_csv(output_path, index=False)
     print(f"  Saved {output_path}")
 
 
 def predict_test(
-    config: DatasetConfig, size: int, mode: str, variant: str, bundle_zip: Path, expected_sha256: str
+    config: DatasetConfig,
+    size: int,
+    mode: str,
+    variant: str,
+    bundle_zip: Path,
+    expected_sha256: str,
+    release: str | None,
 ) -> None:
     """Predict the competition test set and write a Kaggle submission file."""
-    bundle_directory = unpack_verified_bundle(config, size, mode, variant, bundle_zip, expected_sha256)
+    bundle_directory = unpack_verified_bundle(config, size, mode, variant, bundle_zip, expected_sha256, release)
     test = pd.read_csv(config.data_directory / "test.csv")
     probabilities = run_bundle(config, bundle_directory, test, "test")
     submissions_directory = config.directory / "submissions"
     submissions_directory.mkdir(parents=True, exist_ok=True)
-    output_path = submissions_directory / f"submission_19th_{size}_{mode}_{variant}.csv"
+    output_path = submissions_directory / f"submission_19th_{size}_{mode}_{variant}{release_suffix(release)}.csv"
     pd.DataFrame({"id": test["id"], config.target: probabilities}).to_csv(output_path, index=False)
     print(f"  Saved {output_path} ({len(test)} rows)")
 
@@ -225,6 +254,7 @@ def main() -> None:
         predict_parser.add_argument("--expected-sha256", required=True)
         predict_parser.add_argument("--mode", choices=TRAINING_MODES, default=DEFAULT_MODE)
         predict_parser.add_argument("--variant", choices=MODEL_VARIANTS, default=DEFAULT_VARIANT)
+        predict_parser.add_argument("--release", help="19th release of the model, e.g. 0.12 (default: original runs)")
     arguments = parser.parse_args()
     config = DATASETS[arguments.dataset]
     if arguments.command in ["predict", "predict-test"]:
@@ -234,6 +264,7 @@ def main() -> None:
             arguments.variant,
             arguments.bundle,
             arguments.expected_sha256,
+            arguments.release,
         )
 
     if arguments.command == "prepare":

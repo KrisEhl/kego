@@ -125,6 +125,20 @@ Scores are stored as service `19th_<mode>` (Fast) or `19th_<mode>_<variant>`. `c
 seed-averaged classical predictions under `benchmark/<dataset>/cache/`, so only the first run
 per size refits LightGBM and logistic regression.
 
+### Re-running on a new 19th release
+
+Use new idempotency keys (e.g. `...-v0121`) so 19th creates new preparations and runs, then pass
+`--release <version>` to `predict`, `predict-test` and `score`. Bundles, predictions and service
+names get a `_v<version>` suffix, so the original runs stay side by side. Compare a release with the
+original runs on the same training rows:
+
+```bash
+uv run python benchmark_services.py --dataset fraud compare-release --release 0.12 --mode standard
+```
+
+This writes `benchmark/<dataset>/results/release_comparison.csv`. A new release may ship new bundle
+code: `predict` refuses it until its hash is added to `REVIEWED_BUNDLE_CODE_SHA256` after review.
+
 ## Output Files
 
 ```
