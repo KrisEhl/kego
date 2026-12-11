@@ -273,9 +273,57 @@ const SEARCHES = [
   "led": [
    "R29"
   ]
+ },
+ {
+  "what": "Boyar Peralta shortest linear straight-line program heuristic distance cancellation",
+  "where": "web (NIST, Springer, Inf. Proc. Letters)",
+  "date": "11 Dec",
+  "found": "Boyar–Peralta pick the next base value by the smallest sum of the distance vector (steps still needed per target), ties broken by the largest Euclidean norm. Viscontini, Schiavo and Peralta (IPL 2018) add a 'common path' rule and beat it on dense systems. Our Hcub-style helper choice (R26) has no such tie-break.",
+  "led": [
+   "R33"
+  ]
+ },
+ {
+  "what": "integer complexity algorithms (shortest + and × expression of n)",
+  "where": "alphaXiv / arXiv",
+  "date": "11 Dec",
+  "found": "He (2308.10301): all n ≤ N in O(N polylog N); Altman (1606.03635), Cordwell et al. (1706.08424). They measure cost from 1 alone, not from a given value set, so they give no usable distance for our walk.",
+  "led": []
+ },
+ {
+  "what": "nested rollout policy adaptation NRPA combinatorial records",
+  "where": "alphaXiv / arXiv, IJCAI",
+  "date": "11 Dec",
+  "found": "Rosin (IJCAI 2011) set Morpion Solitaire and crossword records by adapting a rollout policy during search; Cazenave's GNRPA (2003.10024) and GNRPALR (2401.10420) add temperature, bias and limited repetitions.",
+  "led": [
+   "R34"
+  ]
+ },
+ {
+  "what": "path relinking elite solutions recombination local search",
+  "where": "alphaXiv / arXiv, handbook chapters",
+  "date": "11 Dec",
+  "found": "Path relinking walks from one elite solution toward another by moves that bring in the guide's attributes, searching the solutions on the path. '20 years of GRASP with path relinking' (2312.12663); Resende, Ribeiro, Glover and Martí's handbook chapter.",
+  "led": [
+   "R32"
+  ]
+ },
+ {
+  "what": "AlphaEvolve LLM evolutionary search of heuristics",
+  "where": "alphaXiv / arXiv",
+  "date": "11 Dec",
+  "found": "Georgiev, Gómez-Serrano, Tao and Wagner (2511.02864) evolve search programs, not constructions, on 67 problems; 2509.18057 and 2603.09172 do the same for gadgets and Ramsey bounds. A heavy setup; noted, not planned.",
+  "led": []
+ },
+ {
+  "what": "addition chain search GPU exhaustive shortest addition sequence",
+  "where": "web",
+  "date": "11 Dec",
+  "found": "Bahig and AbdElbari (Cluster Computing 2018): branch-and-bound split into top, middle and bottom subtrees on a GPU, about 70% faster than the sequential method. Single targets only; nothing for our multi-target sets.",
+  "led": []
  }
 ];
-const NEXT_QUERIES = ["adaptive large neighbourhood search operator weight update", "strategic oscillation Glover tabu search", "register allocation pebbling NP-hard exact small DAG", "Lin-Kernighan variable depth search set problems", "Checkmate rematerialization LP rounding"];
+const NEXT_QUERIES = ["adaptive large neighbourhood search operator weight update", "strategic oscillation Glover tabu search", "Lin-Kernighan variable depth search set problems", "dynamic hypergraph reachability under deletions", "incremental closure maintenance Horn clauses deletion"];
 const ENTRIES = [
   {id: "R01", keywords: ["addition sequence", "addition chain heuristic", "Bos-Coster", "vectorial addition chain"], title: "Beam-search seeds built from dictionaries of useful values", area: "Construction", status: "worked",
    refs: [["Bos & Coster style addition-sequence heuristics (addchain)", "https://github.com/bonedaddy/addchain"]],
@@ -355,6 +403,18 @@ const ENTRIES = [
   {id: "R30", keywords: ["Checkmate", "rematerialization MILP", "CP-SAT", "near-miss supply"], title: "Rematerialization chosen by an exact model, not greedily", area: "Registers", status: "failed",
    refs: [["Checkmate: optimal tensor rematerialization", "https://www.alphaxiv.org/abs/1910.02653"]],
    result: "Measured the supply first: engine --near-miss dumps every walk set shorter than our best that misses the registers by at most 4. One 3 s pass over all 1,000 puzzles: shorter sets on only 5 puzzles; one fit (0398, 230 → 229), four missed (0069, 0370, 0744, 0974) at peaks 50 to 52. On all four the slack below the best is 2 to 4 smaller than the excess, so no recomputation can pay. The time-indexed CP-SAT model (fit_registers.py) also does not scale: 315 values × 317 slots, no solution in 300 s, bound 133.", why: "Recomputation adds one instruction per register it frees, so it can pay only when a set is shorter than the best by more than its excess. The walk almost never produces such sets: it already ranks sets by register pressure, so the shorter sets it finds are either fitting or several registers over. Closed; the tooling stays for sets from other searches."},
+  {id: "R31", keywords: ["profiling", "incremental closure", "Zobrist hashing", "memoization"], title: "Faster removal tests in the walk: deferred pair counts, cached stranded sets", area: "Walk speed", status: "testing",
+   refs: [],
+   result: "Profile of the walk: closure tests 54% of CPU, pair-table updates 14%. Of 2.6M incremental tests per 15 s walk, 1% succeed; each fails after re-deriving about 70 of 224 members. Three changes: pair counts of a proposal deferred until it is kept; one full closure refreshes invalid derivations instead of a chain of full closures; the stranded members of S without v are cached by S's Zobrist hash, and a test first checks only the new value's triples (w derivable, and rescuing some stranded member), which settles 95% of tests. Proposals in 20 s on 6 long puzzles: 1.62M → 1.95M → 2.56M (+58%). Benchmark of instructions saved: running.", why: "Almost every test proves a value cannot go, and the proof depends only on the set before the proposal, so it can be reused; a new value can only help through its own triples, which is a cheap test."},
+  {id: "R32", keywords: ["path relinking", "elite pool", "GRASP"], title: "Path relinking between elite value sets", area: "Local search", status: "planned",
+   refs: [["20 years of GRASP with path relinking", "https://www.alphaxiv.org/abs/2312.12663"], ["Resende, Ribeiro, Glover, Martí: scatter search and path relinking", "https://www.uv.es/~rmarti/paper/docs/ss12.pdf"]],
+   result: "Not started.", why: "R06 pooled the final sets of 8 walks and solved exactly (mixed). Relinking is cheaper: walk from our set toward another walk's final set, swapping in its values one at a time with the walk's own repair, and keep the best set on the path. It uses moves we already have."},
+  {id: "R33", keywords: ["Boyar-Peralta", "distance vector", "tie-breaking"], title: "Boyar–Peralta tie-break when choosing shared helper values", area: "Construction", status: "planned",
+   refs: [["Boyar, Matthews, Peralta: shortest linear straight-line programs", "https://csrc.nist.gov/pubs/conference/2008/08/29/shortest-linear-straightline-program-for-computing/final"], ["Viscontini, Schiavo, Peralta (IPL 2018)", "https://air.unimi.it/retrieve/dfa8b99a-eb18-748b-e053-3a05fe0a3a96/58_AV_Riassunto_INF_PROC_LETT_Rev%201b_after_WERB_process.pdf"]],
+   result: "Not started.", why: "R26 (Hcub benefit) worked for seeds. Boyar–Peralta break ties by the largest Euclidean norm of the distance vector, which favours finishing some targets outright over spreading progress; cheap to test in the seed builder."},
+  {id: "R34", keywords: ["NRPA", "GNRPA", "rollout policy"], title: "Nested rollout policy adaptation for seed construction", area: "Construction", status: "planned",
+   refs: [["Rosin: Nested Rollout Policy Adaptation (IJCAI 2011)", "https://www.ijcai.org/Abstract/11/115"], ["Cazenave: Generalized NRPA", "https://www.alphaxiv.org/abs/2003.10024"]],
+   result: "Not started.", why: "NRPA learns, per puzzle, which construction step to take by adapting a softmax policy toward the best rollout; it holds records in puzzles with long construction sequences. A larger build, and seeds matter less once the walk runs, so after R31 and R32."},
 ];
 
 const escape = text => String(text).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
