@@ -32,7 +32,7 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
 
 ## Summary
 
-- **Accuracy barely moved.** Across the 15 old/new Fast pairs scored so far (8 Warpspeed pairs agree), holdout AUC changed by -0.0019
+- **Accuracy barely moved.** Across the 17 old/new Fast pairs scored so far (8 Warpspeed pairs agree), holdout AUC changed by -0.0019
   to +0.0023. The largest error reduction (1 - AUC) is 2.4%, far below the advertised 7-16%.
 - **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-20,000 rows).
 - **Instant got worse at 1,000 rows** (-0.0019, outside noise) and better at 5,000 (+0.0015).
@@ -60,11 +60,13 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
 | fraud | instant | 1,000 | 0.8977 | 0.8958 | -0.0019 | -0.0027 to -0.0012 | -1.9% |
 | fraud | instant | 5,000 | 0.9345 | 0.9360 | +0.0015 | +0.0007 to +0.0022 | +2.2% |
 | fraud | instant | 20,000 | 0.9404 | 0.9408 | +0.0004 | -0.0000 to +0.0009 | +0.7% |
+| fraud | instant | 200,000 | 0.9426 | 0.9421 | -0.0005 | -0.0009 to +0.0001 | -0.8% |
 | fraud | standard | 1,000 | 0.8958 | 0.8967 | +0.0009 | +0.0005 to +0.0014 | +0.9% |
 | fraud | standard | 5,000 | 0.9358 | 0.9363 | +0.0005 | +0.0002 to +0.0008 | +0.8% |
 | fraud | high | 1,000 | 0.8958 | 0.8958 | -0.0000 | -0.0001 to -0.0000 | -0.0% |
 | fraud | high | 5,000 | 0.9361 | 0.9361 | -0.0000 | -0.0000 to +0.0000 | -0.0% |
 | fraud | high | 20,000 | 0.9409 | 0.9409 | -0.0000 | -0.0000 to -0.0000 | -0.0% |
+| fraud | high | 100,000 | 0.9432 | 0.9432 | -0.0000 | -0.0000 to -0.0000 | -0.0% |
 | fraud | ultra | 1,000 | 0.8943 | 0.8965 | +0.0023 | +0.0018 to +0.0027 | +2.1% |
 | heart | standard | 100 | 0.9597 | 0.9602 | +0.0005 | -0.0002 to +0.0013 | +1.3% |
 | heart | standard | 250 | 0.9628 | 0.9634 | +0.0006 | -0.0003 to +0.0015 | +1.6% |
@@ -77,9 +79,12 @@ Warpspeed pairs (instant, standard and high at 1,000-20,000 rows) move the same 
 of the Fast gains. Error reduction is the relative drop in 1 - AUC; 19th does not say which error
 measure its percentages use.
 
-**Not yet scored** (19th had them queued or stuck in download packaging for over 45 minutes): fraud
-100,000 rows (instant, standard, high, ultra), 200,000 rows (all modes), 599,960 standard, 5,000
-and 20,000 ultra, 20,000 standard, heart 20,000. Run IDs are in `benchmark/release_0.12_runs.tsv`.
+**Not scored:** all training finished, but 19th never made these bundles downloadable; they
+stayed in "preparing" for 15+ hours (checked 2026-12-11): fraud 100,000 (instant, standard, ultra),
+200,000 (standard, high, ultra), 599,960 standard, 5,000 and 20,000 ultra, 20,000 standard, heart
+20,000. The two large-data runs that did come through (200,000 instant, 100,000 high) show no gain,
+which is where the "imbalanced data" claim should have shown most. Run IDs are in
+`benchmark/release_0.12_runs.tsv`.
 
 ## Model size and speed (Fast, fraud 5,000 rows)
 
