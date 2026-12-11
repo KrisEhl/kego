@@ -189,7 +189,7 @@
     <ul>
       <li>Training samples are nested: each smaller sample is part of every larger one. Card-fraud samples and holdout are stratified (1.67% fraud).</li>
       <li>Holdouts: 1,000 rows for heart disease, 100,000 rows (1,670 frauds) for card fraud.</li>
-      <li>The lead is a paired bootstrap of 19th's AUC minus the best classical model's AUC (seed-averaged predictions). A filled dot means the 95% interval excludes zero.</li>
+      <li>The lead is a paired bootstrap of 19th's AUC minus the best classical model's AUC (seed-averaged predictions). The best classical model is chosen by 5-fold out-of-fold AUC on the training sample, never on the holdout. A filled dot means the 95% interval excludes zero.</li>
       <li>XGBoost is tuned per training size with Optuna (60 trials or 15 minutes) on an 80/20 split of that sample; on very small samples the tuning split is too small and it scores poorly.</li>
       <li>19th's instant, high and ultra modes, and its faster Turbo and Warpspeed model variants, were also run on card fraud. All scored within about 0.002 AUC of standard mode; see dashboard_fraud.html.</li>
       <li>One 19th run per size; no feature engineering for any method.</li>

@@ -146,6 +146,10 @@ class DatasetConfig:
         return self.directory / "cache"
 
     @property
+    def classical_selection_path(self) -> Path:
+        return self.results_directory / "classical_selection.csv"
+
+    @property
     def release_comparison_path(self) -> Path:
         return self.results_directory / "release_comparison.csv"
 
@@ -775,12 +779,65 @@ def classical_predictions_for(config: DatasetConfig, size: int, holdout: pd.Data
     return predictions
 
 
-def compare(config: DatasetConfig, mode: str, variant: str, release: str | None) -> None:
-    """Paired bootstrap of a service against the better classical model at each size.
+def selection_fit_functions(
+    config: DatasetConfig, sample: pd.DataFrame, labels: np.ndarray
+) -> dict[str, Callable[[pd.DataFrame, np.ndarray], Callable]]:
+    """Fit functions used to choose the classical model, keyed like CLASSICAL_MODELS.
 
-    The classical prediction is the mean over seeds, and the best of CLASSICAL_MODELS (LightGBM,
-    logistic regression, tuned XGBoost) is picked on the full holdout, which slightly favors the
-    classical side.
+    Tuned XGBoost reuses the parameters tuned on the full sample instead of re-tuning per fold;
+    those parameters saw the validation folds, which can only favor XGBoost in the selection.
+    """
+    parameters = tuned_xgboost_parameters(config, lightgbm_features(config, sample), labels)
+
+    def fit_xgboost_fixed(frame: pd.DataFrame, fold_labels: np.ndarray) -> Callable:
+        features = lightgbm_features(config, frame)
+        model, _ = fit_xgboost_with(config, features, fold_labels, parameters, RANDOM_SEED)
+        return averaged_tree_predictor(config, features, [model])
+
+    fit_functions = {
+        "lightgbm": lambda frame, fold_labels: fit_lightgbm(config, frame, fold_labels, RANDOM_SEED),
+        "logistic_regression": lambda frame, fold_labels: fit_logistic_regression(
+            config, frame, fold_labels, RANDOM_SEED
+        ),
+        "xgboost_tuned": fit_xgboost_fixed,
+    }
+    if sorted(fit_functions) != sorted(CLASSICAL_MODEL_NAMES):
+        raise ValueError("selection_fit_functions must cover exactly CLASSICAL_MODELS")
+    return fit_functions
+
+
+def select_classical_model(config: DatasetConfig, size: int) -> str:
+    """The classical model with the best 5-fold out-of-fold AUC on the training sample itself.
+
+    The holdout plays no part in the choice. Scores are cached in classical_selection.csv.
+    """
+    path = config.classical_selection_path
+    stored = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=["size", "model", "out_of_fold_auc"])
+    at_size = stored[stored["size"] == size]
+    if at_size.empty:
+        sample = load_sample(config, size)
+        labels = sample[config.target].astype(int).to_numpy()
+        rows = []
+        for model_name, fit_function in selection_fit_functions(config, sample, labels).items():
+            out_of_fold = np.zeros(len(labels))
+            for train_index, validation_index in stratified_folds(labels, RANDOM_SEED):
+                predictor = fit_function(sample.iloc[train_index], labels[train_index])
+                out_of_fold[validation_index] = predictor(sample.iloc[validation_index])
+            rows.append({"size": size, "model": model_name, "out_of_fold_auc": roc_auc_score(labels, out_of_fold)})
+            print(f"  selection size={size}: {model_name} out-of-fold AUC {rows[-1]['out_of_fold_auc']:.4f}")
+        at_size = pd.DataFrame(rows)
+        config.results_directory.mkdir(parents=True, exist_ok=True)
+        stored = pd.concat([stored[stored["size"] != size], at_size], ignore_index=True)
+        stored.sort_values(["size", "model"]).to_csv(path, index=False)
+    return str(at_size.loc[at_size["out_of_fold_auc"].idxmax(), "model"])
+
+
+def compare(config: DatasetConfig, mode: str, variant: str, release: str | None) -> None:
+    """Paired bootstrap of a service against the selected classical model at each size.
+
+    The classical prediction is the mean over seeds of the CLASSICAL_MODELS entry (LightGBM,
+    logistic regression, tuned XGBoost) with the best out-of-fold AUC on the training sample,
+    so the holdout is only used for scoring.
     """
     holdout = load_holdout(config)
     labels = holdout[LABEL_COLUMN].to_numpy()
@@ -794,7 +851,7 @@ def compare(config: DatasetConfig, mode: str, variant: str, release: str | None)
             print(f"  size={size}: no predictions at {predictions_path}, skipped")
             continue
         classical_predictions = classical_predictions_for(config, size, holdout)
-        best_model = max(classical_predictions, key=lambda name: roc_auc_score(labels, classical_predictions[name]))
+        best_model = select_classical_model(config, size)
         classical = classical_predictions[best_model]
         service_probabilities = load_service_predictions(holdout, predictions_path)
         deltas = np.array(

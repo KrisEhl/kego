@@ -12,11 +12,12 @@ early stopping. One-page overview of both datasets (no quantum comparison):
 ## Across both datasets
 
 - 19th's advantage is a **small-to-medium data effect**. Against the best classical model,
-  including an Optuna-tuned XGBoost, it is clearly ahead from 100 to 700 rows on heart and from
-  5,000 to 20,000 rows on fraud.
+  including an Optuna-tuned XGBoost, it is clearly ahead from 100 to 2,000 rows on heart and from
+  5,000 to 20,000 rows on fraud. The classical opponent at each size is chosen on its training
+  sample only (out-of-fold AUC), never on the holdout.
 - **With enough data a tuned XGBoost catches up and passes it.** On fraud, 19th levels off near
   0.943 AUC from 100,000 rows; tuned XGBoost ties it at 100,000-200,000 and is clearly ahead on
-  the full training set (0.9471 vs 0.9430). On heart it ties 19th from 2,000 rows.
+  the full training set (0.9471 vs 0.9430). On heart it ties 19th from 5,000 rows.
 - **19th's training mode barely matters.** Instant, standard, high and ultra land within about
   0.002 AUC of each other at every size tested; ultra takes up to 10x longer for no clear gain.
 - Leads are small in absolute terms: at most +0.007 AUC on heart and +0.010 on fraud.
@@ -37,7 +38,7 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
 - **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-20,000 rows).
 - **Instant got worse at 1,000 rows** (-0.0019, outside noise) and better at 5,000 (+0.0015).
 - **Standard is slightly better** (+0.0005 to +0.0009 on fraud, +0.0000 to +0.0006 on heart).
-- **Nothing changes the comparison with classical models.** 19th's leads were +0.003 to +0.010
+- **Nothing changes the comparison with classical models.** 19th's leads were +0.002 to +0.010
   AUC where it led; these shifts are too small to move any size from "ahead", "tie" or "behind".
 - **Training is deterministic.** Three repeat runs (fraud 5,000 instant and standard, heart 250
   standard) produced byte-identical model files, so the differences above are the release, not
@@ -112,9 +113,10 @@ and in instant, high and ultra up to 200,000 rows.
   the bootstrap noise.
 - **At 1,000 rows it ties logistic regression** (+0.0010, within noise). With only 17 frauds in
   the sample, LightGBM collapses to 0.790; 19th and logistic regression both reach about 0.895.
-- **Tuned XGBoost is the strongest classical model from 20,000 rows.** It cuts 19th's 20,000-row
-  lead from +0.0051 (over logistic regression) to +0.0033, ties 19th at 100,000 and 200,000 rows
-  (-0.0004 and -0.0007, within noise) and is clearly ahead on the full 599,960 rows (-0.0041).
+- **Tuned XGBoost is the strongest classical model from 100,000 rows.** It ties 19th at 100,000
+  and 200,000 rows (-0.0004 and -0.0007, within noise) and is clearly ahead on the full 599,960
+  rows (-0.0041). At 20,000 rows logistic regression has the better out-of-fold AUC on the
+  training sample, so it is the opponent; tuned XGBoost would cut the lead to +0.0033, still clear.
   Untuned LightGBM alone was clearly ahead only at 599,960 rows (-0.0029).
 - **19th hit a capacity limit on the full data.** It warned that it used fewer labeled rows than
   supplied.
@@ -138,14 +140,18 @@ and in instant, high and ultra up to 200,000 rows.
 |---:|---:|---|---:|---|---:|
 | 1,000 | 0.8958 | Logistic regression 0.8948 | +0.0010 | -0.0038 to +0.0060 | 0.66 |
 | 5,000 | 0.9358 | Logistic regression 0.9263 | +0.0095 | +0.0070 to +0.0118 | 1.00 |
-| 20,000 | 0.9408 | XGBoost (tuned) 0.9375 | +0.0033 | +0.0017 to +0.0048 | 1.00 |
+| 20,000 | 0.9408 | Logistic regression 0.9357 | +0.0051 | +0.0036 to +0.0066 | 1.00 |
 | 100,000 | 0.9429 | XGBoost (tuned) 0.9433 | -0.0004 | -0.0015 to +0.0008 | 0.25 |
 | 200,000 | 0.9432 | XGBoost (tuned) 0.9439 | -0.0007 | -0.0018 to +0.0003 | 0.09 |
 | 599,960 | 0.9430 | XGBoost (tuned) 0.9471 | -0.0041 | -0.0054 to -0.0028 | 0.00 |
 
 Paired bootstrap with 1,000 resamples. The classical side is the seed-averaged (3 seeds)
-prediction of the better model, which scores a little higher than the mean of single-seed
-scores below. Source: `benchmark/fraud/results/comparison_vs_classical.csv` (service `19th_standard`).
+prediction of the selected model, which scores a little higher than the mean of single-seed
+scores below. The classical side is chosen without the holdout: of LightGBM, logistic regression and
+tuned XGBoost, the one with the best 5-fold out-of-fold AUC on the training sample
+(`classical_selection.csv`). Until 2026-12-11 it was whichever scored higher on the holdout
+itself, which favored the classical side; that changed the opponent at fraud 20,000 and heart
+500 and 2,000 rows (see the changes note under the heart summary). Source: `benchmark/fraud/results/comparison_vs_classical.csv` (service `19th_standard`).
 
 ## Learning curves (100,000-row holdout)
 
@@ -181,11 +187,11 @@ frauds, so the search is close to random and the score is poor. Sources: `benchm
 |---:|---:|---:|---:|---:|---|
 | 1,000 | **0.8977** | 0.8958 | 0.8958 | 0.8943 | Logistic regression 0.8948 |
 | 5,000 | 0.9345 | 0.9358 | 0.9361 | **0.9362** | Logistic regression 0.9263 |
-| 20,000 | 0.9404 | 0.9408 | **0.9409** | **0.9409** | XGBoost (tuned) 0.9375 |
+| 20,000 | 0.9404 | 0.9408 | **0.9409** | **0.9409** | Logistic regression 0.9357 |
 | 100,000 | 0.9425 | 0.9429 | 0.9432 | **0.9435** | XGBoost (tuned) 0.9433 |
 | 200,000 | 0.9426 | 0.9432 | 0.9434 | **0.9438** | XGBoost (tuned) 0.9439 |
 
-Best classical is the seed-averaged prediction used in the bootstrap. Every mode's lead over it
+Best classical is the selected model's seed-averaged prediction used in the bootstrap. Every mode's lead over it
 is outside noise at 5,000 and 20,000 rows and inside noise at 1,000 and 100,000 rows. At
 200,000 rows instant is clearly behind (-0.0013) and the other modes are within noise.
 Per-mode bootstrap rows: `benchmark/fraud/results/comparison_vs_classical.csv`.
@@ -236,12 +242,15 @@ Data: `train.csv`, 630,000 rows, 13 raw features, binary target.
 
 ## Summary
 
-- **19th is clearly ahead of the best classical model up to 700 rows**, by about +0.005 AUC.
-  These leads are outside the bootstrap noise.
-- **A tuned XGBoost erases the lead from 2,000 rows.** With Optuna-tuned XGBoost added, the best
-  classical model at 2,000 rows ties 19th (-0.0001); at 5,000 and 20,000 rows 19th is ahead by
-  +0.0010 and +0.0003, within noise. Against untuned LightGBM and logistic regression alone,
-  19th had been clearly ahead at 2,000 rows (+0.0024).
+- **19th is clearly ahead of the best classical model up to 2,000 rows**, by +0.005 to +0.007
+  AUC up to 700 rows and +0.0024 at 2,000. These leads are outside the bootstrap noise.
+- **A tuned XGBoost ties 19th from 5,000 rows** (+0.0010 and +0.0003 at 5,000 and 20,000 rows,
+  within noise).
+- **Change on 2026-12-11:** the classical opponent used to be picked on the holdout itself. Picked
+  on the training sample instead, logistic regression replaces tuned XGBoost at 500 and 2,000
+  rows. At 2,000 rows tuned XGBoost had the worst out-of-fold AUC of the three (0.952 vs 0.955)
+  but happened to score best on the holdout (0.9651), which had turned a clear 19th lead into a
+  tie (-0.0001).
 - **Tuning hurts XGBoost on tiny samples.** At 100-250 rows the 20% tuning split holds only 20-50
   rows, so the search overfits it: tuned XGBoost scores 0.934-0.946, below untuned LightGBM.
 - **In data terms**, 19th trained on 100-250 rows scores about what logistic regression reaches
@@ -257,15 +266,18 @@ Data: `train.csv`, 630,000 rows, 13 raw features, binary target.
 |---:|---:|---|---:|---|---:|
 | 100 | 0.9597 | Logistic regression 0.9543 | +0.0053 | +0.0006 to +0.0106 | 0.99 |
 | 250 | 0.9628 | Logistic regression 0.9581 | +0.0046 | +0.0013 to +0.0083 | 1.00 |
-| 500 | 0.9644 | XGBoost (tuned) 0.9591 | +0.0053 | +0.0015 to +0.0094 | 1.00 |
+| 500 | 0.9644 | Logistic regression 0.9573 | +0.0070 | +0.0036 to +0.0107 | 1.00 |
 | 700 | 0.9639 | Logistic regression 0.9592 | +0.0046 | +0.0018 to +0.0077 | 1.00 |
-| 2,000 | 0.9650 | XGBoost (tuned) 0.9651 | -0.0001 | -0.0021 to +0.0020 | 0.48 |
+| 2,000 | 0.9650 | Logistic regression 0.9626 | +0.0024 | +0.0002 to +0.0046 | 0.99 |
 | 5,000 | 0.9664 | XGBoost (tuned) 0.9654 | +0.0010 | -0.0009 to +0.0029 | 0.85 |
 | 20,000 | 0.9666 | XGBoost (tuned) 0.9663 | +0.0003 | -0.0013 to +0.0018 | 0.64 |
 
 Lead and interval come from a paired bootstrap (2,000 resamples of the holdout). The classical
-side is the seed-averaged prediction of whichever of LightGBM, logistic regression and tuned
-XGBoost scores higher on the full holdout, which slightly favors it. Source:
+side is the selected model's seed-averaged prediction. The classical side is chosen without the holdout: of LightGBM, logistic regression and
+tuned XGBoost, the one with the best 5-fold out-of-fold AUC on the training sample
+(`classical_selection.csv`). Until 2026-12-11 it was whichever scored higher on the holdout
+itself, which favored the classical side; that changed the opponent at fraud 20,000 and heart
+500 and 2,000 rows. Source:
 `benchmark/heart/results/comparison_vs_classical.csv`.
 
 ## Learning curves (1,000-row holdout)

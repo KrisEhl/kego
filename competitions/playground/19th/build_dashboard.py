@@ -62,8 +62,8 @@ SHARED_METHOD = [
     "80/20 split of that sample, then refit with 3 seeds; the holdout is never used for tuning.",
     "19th received the same raw columns as an event-probability task in standard mode; its Fast model was run "
     "locally on the holdout.",
-    "The classical side of the bootstrap is whichever of LightGBM, logistic regression and tuned XGBoost scores "
-    "higher on the full holdout, which slightly favors it.",
+    "The classical side of the bootstrap is whichever of LightGBM, logistic regression and tuned XGBoost has the "
+    "best 5-fold out-of-fold AUC on the training sample; the holdout is only used for scoring.",
     "One 19th run per size. Classical baselines are untuned.",
 ]
 PAGE_TEXT = {
@@ -124,7 +124,11 @@ def records(frame: pd.DataFrame) -> list[dict]:
 def load_scores(config: DatasetConfig) -> pd.DataFrame:
     """Classical and service scores in one long table, with an auc_rimay_300 column always present."""
     classical = pd.read_csv(config.classical_scores_path)
+    # Cross-validated variants (`baseline --models ..._cv`) are a side check reported in RESULTS.md, not charted.
+    classical = classical[~classical["model"].str.endswith("_cv")]
     services = pd.read_csv(config.service_scores_path).rename(columns={"service": "model"})
+    # Later 19th releases (service names ending in _v<release>) are reported in RESULTS.md, not charted.
+    services = services[~services["model"].str.contains(r"_v\d", regex=True)]
     scores = pd.concat([classical, services], ignore_index=True)
     if RIMAY_SCORE not in scores.columns:
         scores[RIMAY_SCORE] = None
