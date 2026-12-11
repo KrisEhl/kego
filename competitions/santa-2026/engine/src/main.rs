@@ -64,7 +64,9 @@ fn parse_arguments() -> Arguments {
             "--emit-final" => arguments.settings.emit_final = value.parse().expect("--emit-final"),
             "--near-miss" => {
                 let file = File::create(&value).expect("--near-miss");
-                search::NEAR_MISS.set(Mutex::new(file)).expect("--near-miss given once");
+                search::NEAR_MISS
+                    .set(Mutex::new(file))
+                    .expect("--near-miss given once");
             }
             "--gpu-socket" => arguments.settings.gpu_socket = Some(value),
             "--gpu-share" => arguments.settings.gpu_share = value.parse().expect("--gpu-share"),
@@ -141,6 +143,15 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.rematerialize = value.parse().expect("--rematerialize")
             }
             "--walk-pick" => arguments.settings.walk_pick = value.parse().expect("--walk-pick"),
+            "--relink-walks" => {
+                arguments.settings.relink_walks = value.parse().expect("--relink-walks")
+            }
+            "--relink-share" => {
+                arguments.settings.relink_share = value.parse().expect("--relink-share")
+            }
+            "--relink-paths" => {
+                arguments.settings.relink_paths = value.parse().expect("--relink-paths")
+            }
             "--walk-chain" => {
                 // share[:depth]
                 let fields: Vec<&str> = value.split(':').collect();

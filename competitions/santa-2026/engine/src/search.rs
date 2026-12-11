@@ -144,6 +144,14 @@ pub struct Settings {
     pub window_all_prefix: bool,
     /// Order-annealing moves of a register check.
     pub walk_register_anneal: usize,
+    /// Path relinking (R32): this many short walks from the input build an elite pool of final
+    /// sets (0 disables it); see [`relink_search`].
+    pub relink_walks: usize,
+    /// Share of the walk time the elite walks get; the rest goes to the walk after relinking.
+    pub relink_share: f64,
+    /// Relink the elite sets pairwise and walk on from the best set on a path; when false the
+    /// last walk starts from the shortest elite set instead (the restarts-only control).
+    pub relink_paths: bool,
 }
 
 impl Default for Settings {
@@ -223,6 +231,9 @@ impl Default for Settings {
             window_exact: false,
             window_all_prefix: true,
             walk_register_anneal: 4_000,
+            relink_walks: 0,
+            relink_share: 0.5,
+            relink_paths: true,
         }
     }
 }
@@ -1108,7 +1119,8 @@ fn order_positions(nodes: &[(Value, Definition)], order: &[usize]) -> FxHashMap<
 /// Walk over value sets: add a value that joins at least two triples, drop one it makes
 /// unnecessary (cost-neutral), sometimes keep it without a drop, and prune whatever becomes
 /// unnecessary. Registers are checked only when the set is shorter than the best program.
-/// Returns the walk's best value set (in derivation order) and its iteration count.
+/// Returns the walk's best value set (in derivation order), its iteration count and the members
+/// of its final set (which may not fit the registers).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triple_walk(
     task: &Task,
@@ -1120,22 +1132,8 @@ pub(crate) fn triple_walk(
     random: &mut Random,
     best_length: &mut usize,
     best_program: &mut Option<Vec<Instruction>>,
-) -> (Vec<(Value, Definition)>, u64) {
-    let load = |values: &[Value]| {
-        let mut set = TripleSet::new(
-            &problem.starting_values,
-            &problem.targets,
-            problem.value_limit,
-        );
-        for &value in values {
-            if !set.contains(value) {
-                set.enumerate(value);
-                set.add(value);
-            }
-        }
-        set.mark_targets(&problem.targets);
-        set
-    };
+) -> (Vec<(Value, Definition)>, u64, Vec<Value>) {
+    let load = |values: &[Value]| load_triples(problem, values);
     let seed_values: Vec<Value> = seed_nodes.iter().map(|&(value, _)| value).collect();
     let mut set = load(&seed_values);
     // Last state known to fit the registers (large programs drift into sets that do not).
@@ -1554,7 +1552,7 @@ pub(crate) fn triple_walk(
             );
         }
     }
-    (best_nodes, iterations)
+    (best_nodes, iterations, set.member_values())
 }
 
 /// Adaptive time shares for the walk's move kinds: 0 GPU rebuild, 1 CPU rebuild, 2 swap. Each
@@ -1873,6 +1871,283 @@ fn walk_check_best(
     *best_nodes = nodes;
 }
 
+/// A [`TripleSet`] holding `values` (each derivable from the starting values and earlier ones).
+fn load_triples(problem: &Problem, values: &[Value]) -> TripleSet {
+    let mut set = TripleSet::new(
+        &problem.starting_values,
+        &problem.targets,
+        problem.value_limit,
+    );
+    for &value in values {
+        if !set.contains(value) {
+            set.enumerate(value);
+            set.add(value);
+        }
+    }
+    set.mark_targets(&problem.targets);
+    set
+}
+
+/// Guide values the relink tries per step (sampled when more are addable).
+const RELINK_CANDIDATES: usize = 8;
+/// Shortest sets on the relink paths tried as the start of the last walk, until one fits.
+const RELINK_START_TRIES: usize = 12;
+
+/// One relinking path from the set `initial` toward `guide` (Glover's path relinking): each step
+/// adds the guide value, of a sample of those derivable now, after which the most non-guide
+/// members can go, then drops the non-guide members it makes unnecessary. Guide members are never
+/// dropped, so the path ends at the guide set. Calls `visit` with every set on the path except
+/// the last, its step number and the random stream; returns the number of steps.
+fn relink_path(
+    problem: &Problem,
+    initial: &[Value],
+    guide: &[Value],
+    random: &mut Random,
+    mut visit: impl FnMut(&mut TripleSet, usize, &mut Random),
+) -> usize {
+    let mut set = load_triples(problem, initial);
+    let in_guide: FxHashSet<Value> = guide.iter().copied().collect();
+    let mut addable: Vec<Value> = Vec::new();
+    let mut neighbors: Vec<Value> = Vec::new();
+    let mut steps = 0;
+    loop {
+        addable.clear();
+        for &value in guide {
+            if set.contains(value) {
+                continue;
+            }
+            set.enumerate(value);
+            if set.relations_derive() {
+                addable.push(value);
+            }
+        }
+        if addable.is_empty() {
+            break;
+        }
+        for index in (1..addable.len()).rev() {
+            addable.swap(index, random.below(index + 1));
+        }
+        addable.truncate(RELINK_CANDIDATES);
+        // Score: non-guide members that could each go once the value is in.
+        let mut chosen = (addable[0], 0usize);
+        if addable.len() > 1 {
+            chosen.1 = usize::MAX;
+            for &value in &addable {
+                set.enumerate(value);
+                set.add_tentative(value);
+                neighbors.clear();
+                set.neighbors(value, &mut neighbors);
+                neighbors.sort_unstable();
+                neighbors.dedup();
+                let mut removable = 0;
+                for &neighbor in &neighbors {
+                    if !in_guide.contains(&neighbor) && set.closure_without(neighbor) {
+                        removable += 1;
+                    }
+                }
+                set.remove(value);
+                if chosen.1 == usize::MAX || removable > chosen.1 {
+                    chosen = (value, removable);
+                }
+            }
+        }
+        let value = chosen.0;
+        set.enumerate(value);
+        set.add(value);
+        // Every non-guide member, not only the new value's triple partners: a member may only
+        // feed a value the new one now derives another way.
+        neighbors = set.member_values();
+        neighbors.retain(|member| !in_guide.contains(member) && set.removable(*member));
+        for index in (1..neighbors.len()).rev() {
+            neighbors.swap(index, random.below(index + 1));
+        }
+        for &member in &neighbors {
+            if set.closure_without(member) {
+                set.remove(member);
+            }
+        }
+        steps += 1;
+        if guide.iter().all(|&value| set.contains(value)) {
+            break;
+        }
+        visit(&mut set, steps, random);
+    }
+    steps
+}
+
+/// Path relinking over walk end states (R32). `relink_walks` short walks from the input give an
+/// elite pool of final sets (plus the input set). Every ordered pair is relinked with
+/// [`relink_path`]; a set on a path shorter than the best program is fitted and kept if it fits.
+/// The last walk starts from the shortest set on any path that fits the registers, preferring
+/// sets far from both ends; with `relink_paths` false it starts from the shortest elite set.
+#[allow(clippy::too_many_arguments)]
+fn relink_search(
+    task: &Task,
+    problem: &Problem,
+    settings: &Settings,
+    walk_seed: &[(Value, Definition)],
+    reference_order: Option<&[Value]>,
+    seconds: f64,
+    random: &mut Random,
+    best_length: &mut usize,
+    best_program: &mut Option<Vec<Instruction>>,
+) -> (Vec<(Value, Definition)>, u64) {
+    let debug = std::env::var_os("ELF_DEBUG").is_some();
+    let started = Instant::now();
+    let walks = settings.relink_walks;
+    let segment = seconds * settings.relink_share / walks as f64;
+    let mut elites: Vec<Vec<Value>> = vec![walk_seed.iter().map(|&(value, _)| value).collect()];
+    let mut best_nodes = walk_seed.to_vec();
+    let mut iterations = 0;
+    for _ in 0..walks {
+        let (nodes, walk_iterations, final_values) = triple_walk(
+            task,
+            problem,
+            settings,
+            walk_seed,
+            reference_order,
+            segment,
+            random,
+            best_length,
+            best_program,
+        );
+        iterations += walk_iterations;
+        if nodes.len() < best_nodes.len() {
+            best_nodes = nodes;
+        }
+        elites.push(final_values);
+    }
+    let positions: FxHashMap<Value, f64> = match reference_order {
+        Some(values) => {
+            let mut positions = FxHashMap::default();
+            for (step, &value) in values.iter().enumerate() {
+                positions.entry(value).or_insert(step as f64);
+            }
+            positions
+        }
+        None => {
+            let graph = Graph::new(walk_seed, &problem.starting_values);
+            let (order, _) = graph.best_order(random, 50, 20_000, problem.registers);
+            order_positions(walk_seed, &order)
+        }
+    };
+    // (cost, -distance from the nearer end, values) of path sets, for the last walk's start.
+    let mut starts: Vec<(usize, i64, Vec<Value>)> = Vec::new();
+    let mut path_sets = 0u64;
+    let mut path_gains = 0usize;
+    if settings.relink_paths {
+        let relink_started = Instant::now();
+        for initial in 0..elites.len() {
+            for guide in 0..elites.len() {
+                if initial == guide {
+                    continue;
+                }
+                let floor = elites[initial].len().min(elites[guide].len());
+                let mut lowest_on_path = usize::MAX;
+                let mut highest_on_path = 0;
+                let first = starts.len();
+                let steps = relink_path(
+                    problem,
+                    &elites[initial],
+                    &elites[guide],
+                    random,
+                    |set, step, random| {
+                        path_sets += 1;
+                        let cost = set.cost();
+                        lowest_on_path = lowest_on_path.min(cost);
+                        highest_on_path = highest_on_path.max(cost);
+                        if cost <= floor {
+                            starts.push((cost, step as i64, set.member_values()));
+                        }
+                        if cost < *best_length {
+                            if let Some(nodes) = guided_nodes(set, &positions) {
+                                if let Some(program) = emit(task, problem, &nodes, random)
+                                    .filter(|program| program.len() < *best_length)
+                                {
+                                    path_gains += *best_length - program.len();
+                                    *best_length = program.len();
+                                    *best_program = Some(program);
+                                    best_nodes = nodes;
+                                }
+                            }
+                        }
+                    },
+                );
+                if debug {
+                    eprintln!(
+                        "{} path {initial}->{guide}: ends {} {}, {steps} steps, interior {}..{}",
+                        task.id,
+                        elites[initial].len(),
+                        elites[guide].len(),
+                        lowest_on_path,
+                        highest_on_path
+                    );
+                }
+                for start in &mut starts[first..] {
+                    start.1 = -(start.1.min(steps as i64 - start.1));
+                }
+            }
+        }
+        if debug {
+            eprintln!(
+                "{} relink: {} elites (costs {:?}), {path_sets} path sets, {} at or below an end, {path_gains} saved on paths, {:.2}s",
+                task.id,
+                elites.len(),
+                elites.iter().map(Vec::len).collect::<Vec<_>>(),
+                starts.len(),
+                relink_started.elapsed().as_secs_f64()
+            );
+        }
+    }
+    starts.sort_by_key(|start| (start.0, start.1));
+    let mut start_nodes: Option<Vec<(Value, Definition)>> = None;
+    for (cost, _, values) in starts.iter().take(RELINK_START_TRIES) {
+        let mut set = load_triples(problem, values);
+        if let Some(nodes) = guided_nodes(&mut set, &positions) {
+            if emit(task, problem, &nodes, random).is_some() {
+                if debug {
+                    eprintln!(
+                        "{} relink: last walk from a path set of cost {cost}",
+                        task.id
+                    );
+                }
+                start_nodes = Some(nodes);
+                break;
+            }
+        }
+    }
+    let start_nodes = start_nodes.unwrap_or_else(|| {
+        // Shortest elite final set that fits, else the best set found.
+        let mut ordered: Vec<&Vec<Value>> = elites.iter().skip(1).collect();
+        ordered.sort_by_key(|values| values.len());
+        ordered
+            .into_iter()
+            .find_map(|values| {
+                let mut set = load_triples(problem, values);
+                guided_nodes(&mut set, &positions)
+                    .filter(|nodes| emit(task, problem, nodes, random).is_some())
+            })
+            .unwrap_or_else(|| best_nodes.clone())
+    });
+    let remaining = (seconds - started.elapsed().as_secs_f64()).max(0.0);
+    let (nodes, walk_iterations, _) = triple_walk(
+        task,
+        problem,
+        settings,
+        &start_nodes,
+        None,
+        remaining,
+        random,
+        best_length,
+        best_program,
+    );
+    iterations += walk_iterations;
+    if nodes.len() < best_nodes.len() {
+        best_nodes = nodes;
+    }
+    (best_nodes, iterations)
+}
+
 pub struct Outcome {
     pub program: Option<Vec<Instruction>>,
     pub start_length: Option<usize>,
@@ -1984,17 +2259,33 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             }
             _ => (seed_nodes.clone(), None),
         };
-        let (nodes, iterations) = triple_walk(
-            task,
-            &problem,
-            settings,
-            &walk_seed,
-            reference_order,
-            seconds * settings.triple_walk_share * (1.0 - settings.window_share),
-            &mut random,
-            &mut best_length,
-            &mut best_program,
-        );
+        let walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
+        let (nodes, iterations) = if settings.relink_walks > 0 {
+            relink_search(
+                task,
+                &problem,
+                settings,
+                &walk_seed,
+                reference_order,
+                walk_seconds,
+                &mut random,
+                &mut best_length,
+                &mut best_program,
+            )
+        } else {
+            let (nodes, iterations, _) = triple_walk(
+                task,
+                &problem,
+                settings,
+                &walk_seed,
+                reference_order,
+                walk_seconds,
+                &mut random,
+                &mut best_length,
+                &mut best_program,
+            );
+            (nodes, iterations)
+        };
         walk_iterations = iterations;
         if debug {
             eprintln!(
@@ -2172,6 +2463,83 @@ mod tests {
             let program = outcome.program.expect("a program from scratch");
             let computed = replay(&case, &program).expect("valid program");
             assert_eq!(computed.len(), program.len());
+        }
+    }
+
+    #[test]
+    fn relink_path_keeps_valid_sets_and_reaches_the_guide() {
+        let case = task(
+            vec![2, 6, 16, 24],
+            vec![2563, 5744, 7894, 15588, 22583, 23368, 26760, 29435],
+            1321271724,
+        );
+        let problem = Problem::new(&case);
+        let mut sets: Vec<Vec<Value>> = Vec::new();
+        for seed in [3, 4, 5, 6] {
+            let program = improve(&case, &Settings::default(), 0.1, seed)
+                .program
+                .expect("a program");
+            sets.push(replay(&case, &program).expect("valid program"));
+        }
+        let mut random = Random::new(7);
+        let mut relinked = 0;
+        for initial in 0..sets.len() {
+            for guide in 0..sets.len() {
+                let mut visited = 0;
+                let steps = relink_path(
+                    &problem,
+                    &sets[initial],
+                    &sets[guide],
+                    &mut random,
+                    |set, _, _| {
+                        visited += 1;
+                        let nodes = set.derivations().expect("every member derivable");
+                        for target in &problem.targets {
+                            assert!(nodes.iter().any(|(value, _)| value == target));
+                        }
+                    },
+                );
+                assert!(visited < steps.max(1));
+                let guide_set: FxHashSet<Value> = sets[guide].iter().copied().collect();
+                let initial_set: FxHashSet<Value> = sets[initial].iter().copied().collect();
+                if !guide_set.is_subset(&initial_set) {
+                    assert!(steps > 0);
+                    relinked += 1;
+                }
+            }
+        }
+        assert!(relinked > 0, "the seeds should give different programs");
+    }
+
+    #[test]
+    fn relink_search_produces_valid_programs() {
+        let case = task(
+            vec![2, 6, 16, 24],
+            vec![2563, 5744, 7894, 15588, 22583, 23368, 26760, 29435],
+            1321271724,
+        );
+        let start = improve(&case, &Settings::default(), 0.1, 3)
+            .program
+            .expect("a program");
+        let with_program = Task {
+            program: Some(start.clone()),
+            ..task(
+                case.starting_values.clone(),
+                case.targets.clone(),
+                case.value_limit,
+            )
+        };
+        for relink_paths in [true, false] {
+            let settings = Settings {
+                relink_walks: 3,
+                relink_paths,
+                ..Settings::default()
+            };
+            let outcome = improve(&with_program, &settings, 0.3, 9);
+            if let Some(program) = outcome.program {
+                assert!(program.len() < start.len());
+                replay(&with_program, &program).expect("valid program");
+            }
         }
     }
 }
