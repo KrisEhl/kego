@@ -1535,14 +1535,17 @@ pub(crate) fn triple_walk(
             );
         }
         eprintln!(
-            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}",
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}, stranded cache {} hits {} misses {} quick",
             task.id,
             set.cost(),
             set.full_closures,
             set.incremental_closures,
             set.affected_total as f64 / set.incremental_closures.max(1) as f64,
             set.members_total as f64 / set.incremental_closures.max(1) as f64,
-            set.quick_rejections
+            set.quick_rejections,
+            set.stranded_hits,
+            set.stranded_misses,
+            set.stranded_quick
         );
         if settings.gpu_socket.is_some() {
             eprintln!(

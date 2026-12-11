@@ -15,6 +15,14 @@ use rustc_hash::FxHashMap;
 use crate::arithmetic::{Definition, Operator, Value};
 
 const NONE: u32 = u32::MAX;
+
+/// Random 64-bit key of a value, for the members' Zobrist hash (splitmix64).
+fn zobrist(value: Value) -> u64 {
+    let mut z = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 /// Parent of a starting value (and of 1, which `s / s` always gives).
 const ROOT: u32 = u32::MAX - 2;
 
@@ -58,6 +66,16 @@ pub struct TripleSet {
     /// Member added by `add_tentative` whose pairs are not yet in `pair_counts` (or NONE): most
     /// walk proposals are reverted at once, so their pair-table updates are deferred to `commit`.
     uncounted: u32,
+    /// Zobrist hash of the members, and its value just before the tentative member was added.
+    hash: u64,
+    tentative_base: u64,
+    /// Members of the set before the tentative add that `closure_without(v)` cannot re-derive, by
+    /// `v`, with the hash of that set: they depend only on the set, so a proposal tests a cached
+    /// `v` by re-deriving these few members plus the new value instead of all of `v`'s dependents.
+    stranded: FxHashMap<Value, (u64, Vec<u32>)>,
+    pub stranded_hits: u64,
+    pub stranded_misses: u64,
+    pub stranded_quick: u64,
     // Scratch for closure tests (stamped, so nothing is cleared between calls).
     stamp: u32,
     known_stamp: Vec<u32>,
@@ -104,6 +122,12 @@ impl TripleSet {
             pair_counts: FxHashMap::default(),
             candidates: Vec::new(),
             uncounted: NONE,
+            hash: 0,
+            tentative_base: 0,
+            stranded: FxHashMap::default(),
+            stranded_hits: 0,
+            stranded_misses: 0,
+            stranded_quick: 0,
             stamp: 0,
             known_stamp: Vec::new(),
             blocked_stamp: Vec::new(),
@@ -319,6 +343,7 @@ impl TripleSet {
     /// counts its pairs if it is kept, and `remove` of it skips them.
     pub fn add_tentative(&mut self, w: Value) -> u32 {
         self.commit();
+        self.tentative_base = self.hash;
         let slot = self.add_inner(w, false);
         self.uncounted = slot;
         slot
@@ -360,6 +385,7 @@ impl TripleSet {
         self.member_position[index] = self.members.len() as u32;
         self.members.push(slot);
         self.slot_of.insert(w, slot);
+        self.hash ^= zobrist(w);
         for position in 0..self.relations.len() {
             let relation = self.relations[position];
             let resolve = |member: u32| if member == NEW { slot } else { member };
@@ -411,6 +437,7 @@ impl TripleSet {
         }
         self.pending_excluded = NONE;
         self.version += 1;
+        self.hash ^= zobrist(w);
         if slot == self.uncounted {
             self.uncounted = NONE;
         } else {
@@ -543,10 +570,202 @@ impl TripleSet {
             }
             if self.parents_valid {
                 self.incremental_closures += 1;
+                if self.uncounted != NONE
+                    && excluded_slot != self.uncounted
+                    && self.hash ^ zobrist(self.values[self.uncounted as usize])
+                        == self.tentative_base
+                {
+                    return self.closure_without_tentative(excluded, excluded_slot);
+                }
                 return self.rederive_without(excluded_slot);
             }
         }
         self.full_closure(excluded_slot)
+    }
+
+    /// `closure_without` while the set is exactly the earlier set plus the tentative member `w`:
+    /// the earlier set's stranded members (cached) and `w` must be re-derived with `w`'s triples.
+    fn closure_without_tentative(&mut self, excluded: Value, excluded_slot: u32) -> bool {
+        let w = self.uncounted;
+        self.pending_excluded = NONE;
+        let mut unknown = match self.stranded.get(&excluded) {
+            Some((base, stranded)) if *base == self.tentative_base => {
+                self.stranded_hits += 1;
+                stranded.clone()
+            }
+            _ => {
+                self.stranded_misses += 1;
+                let affected = self.dependents(&[excluded_slot, w]);
+                let candidates: Vec<u32> = affected
+                    .into_iter()
+                    .filter(|&slot| slot != excluded_slot && slot != w)
+                    .collect();
+                let stranded = self.settle(excluded_slot, w, &candidates);
+                if self.stranded.len() > 4096 {
+                    self.stranded.clear();
+                }
+                self.stranded
+                    .insert(excluded, (self.tentative_base, stranded.clone()));
+                stranded
+            }
+        };
+        if !unknown.is_empty() && !self.tentative_can_rescue(excluded_slot, w, &unknown) {
+            self.stranded_quick += 1;
+            return false;
+        }
+        unknown.push(w);
+        self.settle(excluded_slot, NONE, &unknown).is_empty()
+    }
+
+    /// Necessary for `closure_without_tentative`: the stranded members cannot be derived without
+    /// `w`, so `w` must be derivable from the other members, and some stranded member must then
+    /// follow from a triple of `w` whose third member is known. Looks only at `w`'s triples.
+    fn tentative_can_rescue(&mut self, excluded: u32, w: u32, stranded: &[u32]) -> bool {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        self.affected_stamp[excluded as usize] = stamp;
+        self.affected_stamp[w as usize] = stamp;
+        for &slot in stranded {
+            self.affected_stamp[slot as usize] = stamp;
+        }
+        let known = |slot: u32| self.affected_stamp[slot as usize] != stamp;
+        let mut w_derivable = false;
+        let mut rescues = false;
+        for &id in &self.incident[w as usize] {
+            let triple = self.triples[id as usize];
+            if triple.a == excluded || triple.b == excluded || triple.c == excluded {
+                continue;
+            }
+            if triple.a == triple.b {
+                // `c = a (op) a`: derives only `c`.
+                if triple.c == w && known(triple.a) {
+                    w_derivable = true;
+                } else if triple.a == w && !known(triple.c) && triple.c != w {
+                    rescues = true;
+                }
+                continue;
+            }
+            let others: Vec<u32> = [triple.a, triple.b, triple.c]
+                .into_iter()
+                .filter(|&member| member != w)
+                .collect();
+            match (known(others[0]), known(others[1])) {
+                (true, true) => w_derivable = true,
+                (true, false) | (false, true) => rescues = true,
+                (false, false) => {}
+            }
+        }
+        w_derivable && rescues
+    }
+
+    /// `roots` and every member whose recorded derivation depends on one of them.
+    fn dependents(&mut self, roots: &[u32]) -> Vec<u32> {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        let mut found: Vec<u32> = Vec::new();
+        for &root in roots {
+            if self.affected_stamp[root as usize] != stamp {
+                self.affected_stamp[root as usize] = stamp;
+                found.push(root);
+            }
+        }
+        let mut head = 0;
+        while head < found.len() {
+            let slot = found[head];
+            head += 1;
+            for position in 0..self.incident[slot as usize].len() {
+                let id = self.incident[slot as usize][position];
+                let triple = self.triples[id as usize];
+                for member in [triple.a, triple.b, triple.c] {
+                    if member != slot
+                        && self.parent[member as usize] == id
+                        && self.affected_stamp[member as usize] != stamp
+                    {
+                        self.affected_stamp[member as usize] = stamp;
+                        found.push(member);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Derive the `unknown` members from all other members and each other, never using a triple
+    /// with `excluded` or `blocked` (NONE: none); return those that stay underivable.
+    fn settle(&mut self, excluded: u32, blocked: u32, unknown: &[u32]) -> Vec<u32> {
+        self.stamp += 1;
+        let stamp = self.stamp;
+        self.affected_stamp[excluded as usize] = stamp;
+        if blocked != NONE {
+            self.affected_stamp[blocked as usize] = stamp;
+        }
+        self.queue.clear();
+        for &slot in unknown {
+            self.affected_stamp[slot as usize] = stamp;
+            self.queued_stamp[slot as usize] = stamp;
+            self.queue.push(slot);
+        }
+        let mut remaining = unknown.len();
+        while let Some(slot) = self.queue.pop() {
+            self.queued_stamp[slot as usize] = 0;
+            if self.known_stamp[slot as usize] == stamp {
+                continue;
+            }
+            let mut found = false;
+            for position in 0..self.incident[slot as usize].len() {
+                let id = self.incident[slot as usize][position];
+                let triple = self.triples[id as usize];
+                if [triple.a, triple.b, triple.c]
+                    .iter()
+                    .any(|&member| member == excluded || member == blocked)
+                {
+                    continue;
+                }
+                let usable = if triple.a == triple.b {
+                    triple.c == slot && triple.a != slot && self.known(triple.a, stamp)
+                } else {
+                    [triple.a, triple.b, triple.c]
+                        .into_iter()
+                        .all(|member| member == slot || self.known(member, stamp))
+                };
+                if usable {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                continue;
+            }
+            self.known_stamp[slot as usize] = stamp;
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+            for position in 0..self.incident[slot as usize].len() {
+                let id = self.incident[slot as usize][position];
+                let triple = self.triples[id as usize];
+                for member in [triple.a, triple.b, triple.c] {
+                    if member != excluded
+                        && member != blocked
+                        && self.affected_stamp[member as usize] == stamp
+                        && self.known_stamp[member as usize] != stamp
+                        && self.queued_stamp[member as usize] != stamp
+                    {
+                        self.queued_stamp[member as usize] = stamp;
+                        self.queue.push(member);
+                    }
+                }
+            }
+        }
+        for index in 0..self.queue.len() {
+            let slot = self.queue[index];
+            self.queued_stamp[slot as usize] = 0;
+        }
+        unknown
+            .iter()
+            .copied()
+            .filter(|&slot| self.known_stamp[slot as usize] != stamp)
+            .collect()
     }
 
     /// Breadth-first closure from the starting values, never using `excluded_slot` (NONE: none).
@@ -1138,6 +1357,65 @@ mod tests {
     fn set_snapshot(set: &mut TripleSet) -> Vec<Value> {
         set.commit();
         sorted_candidates(set)
+    }
+
+    #[test]
+    fn tentative_closures_match_naive_closure() {
+        let starts = [3, 5];
+        let mut random = Random::new(13);
+        let mut set = TripleSet::new(&starts, &[], 2000);
+        let mut members: Vec<Value> = Vec::new();
+        // A closed starting set, grown one derivable value at a time.
+        for value in 2..90 {
+            set.enumerate(value);
+            if set.relations_derive() && random.below(3) == 0 {
+                set.add(value);
+                members.push(value);
+            }
+        }
+        let mut checks = 0;
+        for _ in 0..4000 {
+            let w = 2 + random.below(120) as Value;
+            if set.contains(w) {
+                continue;
+            }
+            set.enumerate(w);
+            if !set.relations_derive() {
+                continue;
+            }
+            set.add_tentative(w);
+            let mut all = starts.to_vec();
+            all.extend(&members);
+            all.push(w);
+            let mut kept = false;
+            for _ in 0..6 {
+                let excluded = members[random.below(members.len())];
+                let closed = set.closure_without(excluded);
+                checks += 1;
+                assert_eq!(
+                    closed,
+                    naive_closure(&starts, &all, excluded),
+                    "excluded {excluded} with {w}"
+                );
+                if closed && random.below(2) == 0 {
+                    set.remove(excluded);
+                    members.retain(|&value| value != excluded);
+                    kept = true;
+                    break;
+                }
+            }
+            if kept || random.below(8) == 0 {
+                set.commit();
+                members.push(w);
+            } else {
+                set.remove(w);
+            }
+        }
+        assert!(
+            set.stranded_hits > 100,
+            "hits {} of {checks}",
+            set.stranded_hits
+        );
     }
 
     #[test]
