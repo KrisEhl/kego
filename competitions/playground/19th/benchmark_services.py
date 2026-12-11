@@ -778,8 +778,9 @@ def classical_predictions_for(config: DatasetConfig, size: int, holdout: pd.Data
 def compare(config: DatasetConfig, mode: str, variant: str, release: str | None) -> None:
     """Paired bootstrap of a service against the better classical model at each size.
 
-    The classical prediction is the mean over seeds, and the better of LightGBM and logistic
-    regression is picked on the full holdout, which slightly favors the classical side.
+    The classical prediction is the mean over seeds, and the best of CLASSICAL_MODELS (LightGBM,
+    logistic regression, tuned XGBoost) is picked on the full holdout, which slightly favors the
+    classical side.
     """
     holdout = load_holdout(config)
     labels = holdout[LABEL_COLUMN].to_numpy()
