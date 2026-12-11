@@ -1,31 +1,23 @@
 """Merge best_scored stores into the first: keep the shortest valid program per puzzle.
 
+Goes through ``store.save``, so it is safe to run while crunch or kick jobs write the same store.
+
 Usage: PYTHONPATH=. uv run python merge_stores.py outputs/best_scored.json OTHER.json [...]
 """
 
 import json
 import sys
+from pathlib import Path
 
-from calculator import InvalidProgramError, run_program
 from puzzles import load_puzzles
-from store import PATH_PUZZLES
+from store import PATH_PUZZLES, merge_from_disk, save, total_score
 
-puzzles = {puzzle.puzzle_id: puzzle for puzzle in load_puzzles(PATH_PUZZLES)}
-local_path = sys.argv[1]
-merged = json.load(open(local_path))
-before = sum(len(entry["program"]) for entry in merged.values())
+puzzles = load_puzzles(PATH_PUZZLES)
+puzzles_by_id = {puzzle.puzzle_id: puzzle for puzzle in puzzles}
+local_path = Path(sys.argv[1])
+merged = json.loads(local_path.read_text())
+before = total_score(merged)
 for path in sys.argv[2:]:
-    taken = 0
-    for puzzle_id, entry in json.load(open(path)).items():
-        if puzzle_id in merged and len(entry["program"]) >= len(merged[puzzle_id]["program"]):
-            continue
-        try:
-            run_program(puzzles[puzzle_id], [tuple(instruction) for instruction in entry["program"]])
-        except InvalidProgramError:
-            continue
-        merged[puzzle_id] = entry
-        taken += 1
-    print(path, "taken", taken)
-after = sum(len(entry["program"]) for entry in merged.values())
-print("total", before, "->", after)
-json.dump(merged, open(local_path, "w"))
+    print(path, "taken", merge_from_disk(merged, puzzles_by_id, Path(path)))
+save(merged, puzzles, "scored", path=local_path)
+print("total", before, "->", total_score(merged))
