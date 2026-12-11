@@ -7,6 +7,9 @@
 //! cheaply as the remaining set allows, and drops values nothing needs anymore. Moves edit one
 //! persistent [`ValueSet`] in place and are rolled back when simulated annealing rejects them.
 
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -688,6 +691,25 @@ fn evaluate(
     )
 }
 
+/// Where `emit` writes value sets shorter than the best that miss the registers by at most
+/// `NEAR_MISS_MARGIN` (engine `--near-miss PATH`), for offline register fitting (research log R30).
+pub static NEAR_MISS: OnceLock<Mutex<File>> = OnceLock::new();
+const NEAR_MISS_MARGIN: usize = 4;
+
+fn record_near_miss(task: &Task, nodes: &[(Value, Definition)], peak: usize, registers: usize) {
+    let Some(sink) = NEAR_MISS.get() else { return };
+    if peak > registers + NEAR_MISS_MARGIN {
+        return;
+    }
+    let nodes: Vec<(Value, &str, Value, Value)> = nodes
+        .iter()
+        .map(|(value, definition)| (*value, definition.operator.symbol(), definition.left, definition.right))
+        .collect();
+    let line = serde_json::json!({"id": task.id, "length": nodes.len(), "peak": peak, "nodes": nodes});
+    let mut file = sink.lock().expect("near-miss sink");
+    writeln!(file, "{line}").expect("write near miss");
+}
+
 /// Schedule and register-allocate `nodes`; the program is replayed so an invalid one (from a
 /// search bug) is never reported.
 fn emit(
@@ -703,6 +725,7 @@ fn emit(
     } else if problem.rematerialize > 0 {
         graph.emit_rematerialized(&order, problem.registers, problem.rematerialize)?
     } else {
+        record_near_miss(task, nodes, peak, problem.registers);
         return None;
     };
     match replay(task, &program) {

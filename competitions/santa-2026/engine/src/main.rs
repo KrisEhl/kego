@@ -62,6 +62,10 @@ fn parse_arguments() -> Arguments {
             "--threads" => arguments.threads = value.parse().expect("--threads"),
             "--size-exponent" => arguments.size_exponent = value.parse().expect("--size-exponent"),
             "--emit-final" => arguments.settings.emit_final = value.parse().expect("--emit-final"),
+            "--near-miss" => {
+                let file = File::create(&value).expect("--near-miss");
+                search::NEAR_MISS.set(Mutex::new(file)).expect("--near-miss given once");
+            }
             "--gpu-socket" => arguments.settings.gpu_socket = Some(value),
             "--gpu-share" => arguments.settings.gpu_share = value.parse().expect("--gpu-share"),
             "--walk-from-seed" => {
