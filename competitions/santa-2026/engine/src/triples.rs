@@ -55,6 +55,9 @@ pub struct TripleSet {
     start_slots: Vec<u32>,
     pair_counts: FxHashMap<Value, (u32, u32)>,
     candidates: Vec<Value>,
+    /// Member added by `add_tentative` whose pairs are not yet in `pair_counts` (or NONE): most
+    /// walk proposals are reverted at once, so their pair-table updates are deferred to `commit`.
+    uncounted: u32,
     // Scratch for closure tests (stamped, so nothing is cleared between calls).
     stamp: u32,
     known_stamp: Vec<u32>,
@@ -100,6 +103,7 @@ impl TripleSet {
             start_slots: Vec::new(),
             pair_counts: FxHashMap::default(),
             candidates: Vec::new(),
+            uncounted: NONE,
             stamp: 0,
             known_stamp: Vec::new(),
             blocked_stamp: Vec::new(),
@@ -308,6 +312,28 @@ impl TripleSet {
 
     /// Add `w` with the relations from the last `enumerate(w)`; updates the pair table.
     pub fn add(&mut self, w: Value) -> u32 {
+        self.add_inner(w, true)
+    }
+
+    /// `add` without the pair-table update, for a proposal that is usually reverted: `commit`
+    /// counts its pairs if it is kept, and `remove` of it skips them.
+    pub fn add_tentative(&mut self, w: Value) -> u32 {
+        self.commit();
+        let slot = self.add_inner(w, false);
+        self.uncounted = slot;
+        slot
+    }
+
+    /// Count the pairs of the member added by `add_tentative`, if any.
+    pub fn commit(&mut self) {
+        if self.uncounted != NONE {
+            let w = self.values[self.uncounted as usize];
+            self.uncounted = NONE;
+            self.pairs(w, true);
+        }
+    }
+
+    fn add_inner(&mut self, w: Value, count_pairs: bool) -> u32 {
         let slot = if let Some(slot) = self.free_slots.pop() {
             slot
         } else {
@@ -344,7 +370,9 @@ impl TripleSet {
                 multiply: relation.multiply,
             });
         }
-        self.pairs(w, true);
+        if count_pairs {
+            self.pairs(w, true);
+        }
         self.version += 1;
         self.parent[index] = if w == 1 {
             ROOT
@@ -383,7 +411,11 @@ impl TripleSet {
         }
         self.pending_excluded = NONE;
         self.version += 1;
-        self.pairs(w, false);
+        if slot == self.uncounted {
+            self.uncounted = NONE;
+        } else {
+            self.pairs(w, false);
+        }
         while let Some(&id) = self.incident[slot as usize].last() {
             let triple = self.triples[id as usize];
             for member in [triple.a, triple.b, triple.c] {
@@ -469,6 +501,9 @@ impl TripleSet {
     fn pairs(&mut self, w: Value, add: bool) {
         let limit = self.value_limit;
         for index in 0..self.members.len() {
+            if self.members[index] == self.uncounted {
+                continue;
+            }
             let y = self.values[self.members[index] as usize];
             if y <= limit - w {
                 self.count(w + y, add);
@@ -500,10 +535,22 @@ impl TripleSet {
             self.quick_rejections += 1;
             return false;
         }
-        if self.parents_valid && excluded_slot != NONE && excluded != 1 {
-            self.incremental_closures += 1;
-            return self.rederive_without(excluded_slot);
+        if excluded_slot != NONE && excluded != 1 {
+            if !self.parents_valid {
+                // One closure of the whole set records fresh derivations; a closure without
+                // `excluded` would leave them unusable, so every later test would be full too.
+                self.full_closure(NONE);
+            }
+            if self.parents_valid {
+                self.incremental_closures += 1;
+                return self.rederive_without(excluded_slot);
+            }
         }
+        self.full_closure(excluded_slot)
+    }
+
+    /// Breadth-first closure from the starting values, never using `excluded_slot` (NONE: none).
+    fn full_closure(&mut self, excluded_slot: u32) -> bool {
         self.full_closures += 1;
         self.stamp += 1;
         let stamp = self.stamp;
@@ -1038,6 +1085,59 @@ mod tests {
         members
             .iter()
             .all(|member| *member == excluded || known.contains(member))
+    }
+
+    fn sorted_candidates(set: &TripleSet) -> Vec<Value> {
+        let mut candidates: Vec<Value> = (0..set.candidate_count())
+            .map(|index| set.candidate(index))
+            .collect();
+        candidates.sort_unstable();
+        candidates
+    }
+
+    #[test]
+    fn tentative_adds_keep_pair_counts_exact() {
+        let starts = [3, 5];
+        let mut random = Random::new(11);
+        let mut set = TripleSet::new(&starts, &[], 2000);
+        let mut members: Vec<Value> = Vec::new();
+        for step in 0..20000 {
+            let choice = random.below(10);
+            if choice < 4 || members.is_empty() {
+                let value = 2 + random.below(150) as Value;
+                if !set.contains(value) {
+                    set.enumerate(value);
+                    if random.below(2) == 0 {
+                        set.add_tentative(value);
+                    } else {
+                        set.add(value);
+                    }
+                    members.push(value);
+                }
+            } else if choice < 7 {
+                let index = random.below(members.len());
+                let value = members.swap_remove(index);
+                set.remove(value);
+            } else {
+                set.commit();
+            }
+            if step % 500 == 0 {
+                let mut fresh = TripleSet::new(&starts, &[], 2000);
+                for &value in &members {
+                    fresh.enumerate(value);
+                    fresh.add(value);
+                }
+                let mut committed = set_snapshot(&mut set);
+                committed.sort_unstable();
+                assert_eq!(committed, sorted_candidates(&fresh), "step {step}");
+            }
+        }
+    }
+
+    /// Candidates of `set` once any tentative member is committed.
+    fn set_snapshot(set: &mut TripleSet) -> Vec<Value> {
+        set.commit();
+        sorted_candidates(set)
     }
 
     #[test]

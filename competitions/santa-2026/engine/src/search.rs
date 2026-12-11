@@ -703,9 +703,17 @@ fn record_near_miss(task: &Task, nodes: &[(Value, Definition)], peak: usize, reg
     }
     let nodes: Vec<(Value, &str, Value, Value)> = nodes
         .iter()
-        .map(|(value, definition)| (*value, definition.operator.symbol(), definition.left, definition.right))
+        .map(|(value, definition)| {
+            (
+                *value,
+                definition.operator.symbol(),
+                definition.left,
+                definition.right,
+            )
+        })
         .collect();
-    let line = serde_json::json!({"id": task.id, "length": nodes.len(), "peak": peak, "nodes": nodes});
+    let line =
+        serde_json::json!({"id": task.id, "length": nodes.len(), "peak": peak, "nodes": nodes});
     let mut file = sink.lock().expect("near-miss sink");
     writeln!(file, "{line}").expect("write near miss");
 }
@@ -1426,7 +1434,7 @@ pub(crate) fn triple_walk(
         let swap_before = set.cost();
         let swap_best_before = best_cost;
         set.relation_partners(&mut partners);
-        set.add(w);
+        set.add_tentative(w);
         removal.clear();
         for &partner in &partners {
             set.neighbors(partner, &mut removal);
@@ -1473,6 +1481,7 @@ pub(crate) fn triple_walk(
                 continue;
             }
         }
+        set.commit();
         if removed == 0 {
             ups += 1;
             changes_since_check += 1;
