@@ -1,0 +1,15 @@
+[project]
+name = "nineteenth-automl"
+version = "0.1.0"
+description = "AutoML baselines (AutoGluon, FLAML) for the 19th benchmark, in their own environment"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "autogluon.tabular[all]>=1.6",
+    "flaml[automl]>=2.8",
+    "numpy>=2.0",
+    "psutil>=5.9",
+    "pandas>=2.0",
+    # FLAML caps XGBoost below 3.0, and XGBoost 2.1 cannot save models under scikit-learn 1.6+
+    # (AutoGluon then silently drops its XGBoost models), so scikit-learn stays on 1.5.
+    "scikit-learn>=1.4,<1.6",
+]

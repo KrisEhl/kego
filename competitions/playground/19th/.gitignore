@@ -12,3 +12,5 @@ benchmark/*/submissions/
 benchmark/*/cache/
 # Tuned XGBoost parameters per training size (small, back RESULTS.md).
 !benchmark/*/results/*.json
+# AutoGluon model folders (deleted after each run; left behind only if a run is interrupted).
+benchmark/*/automl_models/

@@ -21,6 +21,8 @@ Usage:
   uv run python benchmark_services.py --dataset heart score-rimay
   uv run python benchmark_services.py --dataset fraud score --mode high --size 5000 --release 0.12
   uv run python benchmark_services.py --dataset fraud compare-release --release 0.12 --mode high
+  uv run python benchmark_services.py --dataset fraud score-automl --framework autogluon
+  uv run python benchmark_services.py --dataset fraud compare-automl --framework autogluon
 
 Targets are stored as 0/1. A predictions CSV has columns `id` and `probability` (of target 1).
 19th holdout predictions live at predictions/pred_<size>_<mode>_<variant>.csv and are scored as
@@ -30,6 +32,10 @@ service `19th_<mode>` (Fast) or `19th_<mode>_<variant>` (Turbo, Warpspeed).
 files and services refer to the original runs (2026-11-26, recipe oracle-0.11.10). A release
 adds `_v<release>` to the prediction file name and the service label, so both stay side by side;
 `compare-release` bootstraps a release against the original runs.
+
+AutoML baselines (AutoGluon, FLAML) are trained by automl/automl_runner.py in their own
+environment and write predictions/pred_<size>_automl_<framework>.csv. `score-automl` scores them
+as service `automl_<framework>`; `compare-automl` bootstraps 19th standard against them.
 """
 
 import argparse
@@ -144,6 +150,17 @@ class DatasetConfig:
     @property
     def cache_directory(self) -> Path:
         return self.directory / "cache"
+
+    @property
+    def automl_runs_path(self) -> Path:
+        return self.results_directory / "automl_runs.csv"
+
+    @property
+    def automl_comparison_path(self) -> Path:
+        return self.results_directory / "comparison_vs_automl.csv"
+
+    def automl_predictions_path(self, size: int, framework: str) -> Path:
+        return self.predictions_directory / f"pred_{size}_automl_{framework}.csv"
 
     @property
     def classical_selection_path(self) -> Path:
@@ -944,6 +961,76 @@ def compare_release(config: DatasetConfig, mode: str, variant: str, release: str
     print(f"  Saved {config.release_comparison_path}")
 
 
+AUTOML_FRAMEWORKS = ["autogluon", "flaml"]
+
+
+def score_automl(config: DatasetConfig, framework: str) -> None:
+    """Score every AutoML prediction file of one framework as service automl_<framework>."""
+    runs = pd.read_csv(config.automl_runs_path) if config.automl_runs_path.exists() else pd.DataFrame()
+    holdout = load_holdout(config)
+    for size in config.sample_sizes:
+        predictions_path = config.automl_predictions_path(size, framework)
+        if not predictions_path.exists():
+            continue
+        run = runs[(runs["framework"] == framework) & (runs["size"] == size)] if len(runs) else runs
+        note = (
+            f"{framework} {run['framework_version'].iloc[0]}, {int(run['budget_seconds'].iloc[0]) // 60}-minute budget"
+            if len(run)
+            else framework
+        )
+        probabilities = pd.Series(load_service_predictions(holdout, predictions_path))
+        scores = score_probabilities(config, holdout, probabilities)
+        record_service_score(config, f"automl_{framework}", size, scores, note)
+        print(f"  automl_{framework} size={size}: {scores}")
+
+
+def compare_automl(config: DatasetConfig, framework: str) -> None:
+    """Paired bootstrap of 19th standard (original runs) against one AutoML framework, by size."""
+    holdout = load_holdout(config)
+    labels = holdout[LABEL_COLUMN].to_numpy()
+    generator = np.random.default_rng(0)
+    resamples = [generator.integers(0, len(labels), len(labels)) for _ in range(config.bootstrap_resamples)]
+    rows = []
+    for size in config.sample_sizes:
+        automl_path = config.automl_predictions_path(size, framework)
+        nineteenth_path = config.service_predictions_path(size, DEFAULT_MODE, DEFAULT_VARIANT)
+        if not (automl_path.exists() and nineteenth_path.exists()):
+            continue
+        automl_probabilities = load_service_predictions(holdout, automl_path)
+        nineteenth_probabilities = load_service_predictions(holdout, nineteenth_path)
+        deltas = np.array(
+            [
+                roc_auc_score(labels[index], nineteenth_probabilities[index])
+                - roc_auc_score(labels[index], automl_probabilities[index])
+                for index in resamples
+            ]
+        )
+        low, high = np.percentile(deltas, [2.5, 97.5])
+        rows.append(
+            {
+                "size": size,
+                "framework": framework,
+                "nineteenth_auc": roc_auc_score(labels, nineteenth_probabilities),
+                "automl_auc": roc_auc_score(labels, automl_probabilities),
+                "lead": float(deltas.mean()),
+                "lead_low": float(low),
+                "lead_high": float(high),
+                "probability_nineteenth_better": float((deltas > 0).mean()),
+            }
+        )
+        print(f"  size={size:>7d}  19th lead over {framework}={deltas.mean():+.4f}  95% [{low:+.4f}, {high:+.4f}]")
+    if not rows:
+        print(f"  No {framework} predictions with a matching 19th standard run yet")
+        return
+    config.results_directory.mkdir(parents=True, exist_ok=True)
+    table = pd.DataFrame(rows)
+    if config.automl_comparison_path.exists():
+        existing = pd.read_csv(config.automl_comparison_path)
+        table = pd.concat([existing[existing["framework"] != framework], table], ignore_index=True)
+    table.sort_values(["framework", "size"]).to_csv(config.automl_comparison_path, index=False)
+    print(f"  Saved {config.automl_comparison_path}")
+
+
 def summary(config: DatasetConfig) -> None:
     """Print classical and service scores side by side by training size."""
     columns = ["model", "size", *config.score_columns]
@@ -975,6 +1062,8 @@ def main() -> None:
     subparsers.add_parser("xgboost-submission")
     compare_parser = subparsers.add_parser("compare")
     compare_release_parser = subparsers.add_parser("compare-release")
+    for automl_command in ["score-automl", "compare-automl"]:
+        subparsers.add_parser(automl_command).add_argument("--framework", choices=AUTOML_FRAMEWORKS, required=True)
     score_parser = subparsers.add_parser("score")
     score_parser.add_argument("--size", type=int, required=True)
     score_parser.add_argument("--note", default="")
@@ -1002,6 +1091,10 @@ def main() -> None:
         compare(config, arguments.mode, arguments.variant, arguments.release)
     elif arguments.command == "compare-release":
         compare_release(config, arguments.mode, arguments.variant, arguments.release)
+    elif arguments.command == "score-automl":
+        score_automl(config, arguments.framework)
+    elif arguments.command == "compare-automl":
+        compare_automl(config, arguments.framework)
     elif arguments.command == "summary":
         summary(config)
     elif arguments.command == "xgboost-submission":
