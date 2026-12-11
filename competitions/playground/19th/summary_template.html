@@ -106,7 +106,7 @@
 <body>
 <div class="page">
   <header>
-    <p class="eyebrow">Kaggle Playground · heart disease (S6E2) and card fraud (S6E11) · ROC AUC</p>
+    <p class="eyebrow">Kaggle Playground · heart disease (S6E2) and card fraud (S6E11) · ROC AUC · 19th 0.11 (Nov 2026), re-checked on 0.12 (Dec 2026)</p>
     <h1>19th vs classical ML on two Kaggle playgrounds</h1>
     <ul class="takeaways" id="takeaways"></ul>
     <p class="context">Every method gets the same raw columns and is scored on a fixed holdout that no model trained, tuned or early-stopped on. 19th in standard mode, one run per training size; classical models are LightGBM, logistic regression and Optuna-tuned XGBoost, averaged over seeds.</p>
@@ -124,7 +124,7 @@
     </div>
     <ul class="takeaways" id="levels-takeaways">
       <li><strong>The level barely matters.</strong> All four land within about 0.002 AUC of each other at every size; none changes how 19th ranks against the classical models, except instant falling clearly behind tuned XGBoost at 200,000 rows.</li>
-      <li><strong>Use standard by default, instant when speed matters.</strong> High and ultra add at most 0.0003 and 0.0006 AUC for 2x and up to 10x the training time.</li>
+      <li><strong>On 0.11, use standard by default, instant when speed matters.</strong> High and ultra add at most 0.0003 and 0.0006 AUC for 2x and up to 10x the training time. <strong>On 0.12, use high instead</strong> (see below).</li>
       <li><strong>Use the Warpspeed variant when size or latency matters.</strong> It scores within 0.0004 AUC of Fast at 5-26x smaller files and 6-27x faster predictions.</li>
     </ul>
     <div class="pair">
@@ -133,7 +133,7 @@
         <div class="table-wrap"><table class="levels"><thead><tr id="levels-head"></tr></thead><tbody id="levels-body"></tbody></table></div>
       </div>
       <div class="block">
-        <h3>Cost per level</h3>
+        <h3>Cost per level (0.11, Nov 2026)</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Level</th><th>Train, 200k rows</th><th>Model file</th><th>1,000 predictions</th></tr></thead>
@@ -148,6 +148,27 @@
         </div>
         <p class="note">Model sizes and prediction times are 19th's reference CPU estimates for the Fast model (Warpspeed: its own); training times are submission to completion with all runs queued together.</p>
       </div>
+    </div>
+    <div class="block">
+      <h3>Update: 19th 0.12 (Dec 2026)</h3>
+      <ul class="takeaways">
+        <li><strong>Accuracy did not change.</strong> Retrained on the same rows, holdout AUC moved by -0.0019 to +0.0023 across 17 runs (at most about 2% lower error, against an advertised 7-16%). High was unchanged; the large fraud runs (200,000 instant, 100,000 high) gained nothing. Nothing above changes rank.</li>
+        <li><strong>Standard and ultra models got much heavier.</strong> Standard's model file grew about 16x and predicts about 10x slower; instant 14x and 10x. High stayed small, so on 0.12 high is the better default: same accuracy, about a tenth of the model and prediction cost.</li>
+        <li><strong>Training got faster at scale:</strong> ultra on 200,000 rows took 8 minutes instead of 32.</li>
+      </ul>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Level (0.12)</th><th>Train, 200k rows</th><th>Model file</th><th>1,000 predictions</th></tr></thead>
+          <tbody>
+            <tr><td>Instant</td><td>n/a</td><td>5.8 MB</td><td>5.2 ms</td></tr>
+            <tr><td>Standard</td><td>n/a</td><td>26.7 MB</td><td>21.4 ms</td></tr>
+            <tr><td>High</td><td>3 min</td><td>1.6 MB</td><td>2.0 ms</td></tr>
+            <tr><td>Ultra</td><td>8 min</td><td>33 MB</td><td>26.6 ms</td></tr>
+            <tr><td>Warpspeed variant</td><td>(same run)</td><td>0.77 MB</td><td>0.8 ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">Same basis as the 0.11 table (19th's reference CPU estimates for the Fast model). Instant and standard 200k training times are n/a because those runs waited in 19th's queue for most of their time. Every 0.12 run, at every level, carries the "additional training limitation" warning. Details: RESULTS.md, "Re-run on 19th 0.12".</p>
     </div>
     <p class="note">Caveats: one run per level and size, so level-to-level gaps of 0.001-0.002 are about the size of the holdout noise; levels were not bootstrapped against each other; heart disease was run in standard mode only. High and ultra runs carried an unexplained "additional training limitation" warning.</p>
   </section>
