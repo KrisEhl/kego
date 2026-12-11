@@ -87,7 +87,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <header class="band top">
 <div class="wrap">
 <h1>Santa 2026: shorter elf programs by searching over value sets</h1>
-<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It builds seeds from scratch, shrinks them with a walk over the sums and products inside the set, then fits the result into the 48 registers. On long programs the walk also asks the GPUs to rebuild a value from about a hundred million candidates. Kaggle scores our current submission at <b>142,063</b>.</p>
+<p class="lede">Each of the 1,000 puzzles asks for a calculator program that produces every target number from a few starting values. The score is the total number of instructions, so lower is better. Our solver treats a program as the <em>set of values it computes</em>. It builds seeds from scratch, shrinks them with a walk over the sums and products inside the set, then fits the result into the 48 registers. On long programs the walk also asks the GPUs to rebuild a value from about a hundred million candidates. Kaggle scores our current submission at <b>141,225</b>.</p>
 <nav class="scroll" aria-label="Sections"><a href="#puzzle">The puzzle</a><a href="#algorithm">Seeds and first search</a><a href="#walk">Triple walk</a><a href="#registers">Registers</a><a href="#gpu">GPU rebuilds</a><a href="#frontier">The shared frontier</a><a href="#results">Results</a></nav>
 
 <section id="puzzle">
@@ -252,7 +252,8 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <tr><td>Old public frontier</td><td class="num">125,012</td><td class="num">1,144</td></tr>
 <tr><td><b>Ours, built from scratch</b></td><td class="num"><b>145,272</b></td><td class="num"><b>3,698</b></td></tr>
 <tr><td><b>Ours, 9 Dec 15:16</b></td><td class="num"><b>144,545</b></td><td class="num">not re-counted</td></tr>
-<tr><td><b>Ours, submitted 11 Dec</b></td><td class="num"><b>142,063</b></td><td class="num">not re-counted</td></tr>
+<tr><td><b>Ours, 11 Dec 08:06</b></td><td class="num"><b>142,063</b></td><td class="num">not re-counted</td></tr>
+<tr><td><b>Ours, submitted 11 Dec 17:57</b></td><td class="num"><b>141,225</b></td><td class="num">not re-counted</td></tr>
 </tbody></table></div>
 <p>Our main store follows the opposite rule. Every seed comes from our own builders, and no public program goes into it, so its total measures our method alone. A frontier gathers many weeks of many people's search, and we sit about 16% above it.</p>
 <p>Since 9 Dec a second store, <em>frontier</em>, starts from the public programs plus ours, every one replayed before it is kept. Puzzle by puzzle, ours tie the public program on 136 puzzles and are longer on the other 864. The gap grows with length: 5% on programs under 100 instructions, 16% from 100 to 150, 20% above 150. Our engine's first round on the frontier store, over its 340 or so longest programs, saved 1 instruction. That is what the public logs predict for converged programs: a few instructions per hour of a whole machine.</p>
@@ -275,7 +276,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 <div class="cols">
 <div>
 <div class="bars" id="scores"></div>
-<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Kaggle has scored the 210,309, 151,940, 146,790, 145,272, 144,545 and 142,063 entries, and each matched our own replay exactly.</p>
+<p class="ref">Total instructions over the 1,000 scored puzzles, lower is better. The sample submission scores 1,490,379 and is off this scale. Kaggle has scored the 210,309, 151,940, 146,790, 145,272, 144,545, 142,063 and 141,225 entries, and each matched our own replay exactly.</p>
 </div>
 <div>
 <h3>What the search moves bought</h3>
@@ -289,7 +290,7 @@ code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhe
 </tbody></table></div>
 <p class="ref">Starting from our best programs (12,829 instructions on these 70 puzzles), averaged over seeds.</p>
 <h3>Next</h3>
-<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. Moving the passes to a fleet machine and giving long programs more of each pass's time brought 146,790 down to 145,272. GPU moves inside the walk on long programs, and CPU passes over the short ones on two laptops, took it to 144,545 by the afternoon of 9 Dec. Picking the best of four walk candidates by triple count, and merging every machine's best programs, brought the store to 142,063 that night. On 11 Dec we fixed a store bug: a job that ran for a long time wrote its stale copy over programs merged meanwhile. Saves now merge with the file on disk under a lock. Merging the public frontier would reach about 124,900 at once, but our engine saves almost nothing on those programs. So most of the compute now goes to improving the method: cheaper GPU requests, the public notebooks' rebuild shapes, freshness, and register fitting.</p>
+<p>Beam seeds cut the total by 11%, and the triple walk took a further 4,566 off in four passes at 10 s per puzzle. Each pass saved less than the one before: 2,090, 1,329, 703, then 444. Moving the passes to a fleet machine and giving long programs more of each pass's time brought 146,790 down to 145,272. GPU moves inside the walk on long programs, and CPU passes over the short ones on two laptops, took it to 144,545 by the afternoon of 9 Dec. Picking the best of four walk candidates by triple count, and merging every machine's best programs, brought the store to 142,063 that night. On 11 Dec we fixed a store bug: a job that ran for a long time wrote its stale copy over programs merged meanwhile. Saves now merge with the file on disk under a lock. With the walk proposals made 58% faster, a day of GPU walk and CPU crunch passes on the fleet took the store to 141,225, which Kaggle scored that evening. Merging the public frontier would reach about 124,900 at once, but our engine saves almost nothing on those programs. So most of the compute now goes to improving the method: cheaper GPU requests, the public notebooks' rebuild shapes, freshness, and register fitting.</p>
 </div>
 </div>
 </div>
@@ -364,7 +365,7 @@ $("phases").addEventListener("click",()=>{clearInterval(auto);auto=null});
 
 const bars=(rows,max,fmt)=>rows.map(r=>`<div class="bar ${r[2]||""}"><span>${r[0]}</span><i style="width:${Math.max(1,r[1]/max*100)}%"></i><span>${fmt(r[1])}</span></div>`).join("");
 $("profile").innerHTML=bars([["Repair search",72,"key"],["Pair table updates",16],["Scheduling",5],["Everything else",7]],72,v=>v+"%");
-const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam",151940],["Triple walk, 2 passes",147937],["Register-aware walk",146790],["Fleet passes + GPU kicks",145272],["GPU moves in the walk + CPU crunch (submitted)",144545],["Best-of-4 walk picks + fleet merge (submitted)",142063,"key"],["Public frontier",125012,"pine"],["Leader",122442,"pine"],["Lower bound",26898,"pine"]];
+const scores=[["Bos–Coster chains",228571],["Pool greedy (submitted)",210309],["First local search",198730],["Tuned search",194606],["Windowed seeds",187957],["Targeted moves",181879],["Backward beam seeds",160316],["Beam portfolio + repair beam",151940],["Triple walk, 2 passes",147937],["Register-aware walk",146790],["Fleet passes + GPU kicks",145272],["GPU moves in the walk + CPU crunch (submitted)",144545],["Best-of-4 walk picks + fleet merge",142063],["58% faster walk, fleet passes (submitted)",141225,"key"],["Public frontier",125012,"pine"],["Leader",122442,"pine"],["Lower bound",26898,"pine"]];
 $("gpuBars").innerHTML=bars([["Plain walk",17],["15 kicks, then walk",18],["Kicks + GPU moves",17],["GPU moves, 50% of walk",32],["GPU moves, 30% of walk",36,"key"]],36,v=>v);
 $("scores").innerHTML=bars(scores,228571,v=>v.toLocaleString("en-US"));
 }
