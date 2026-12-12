@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 use puzzle::{Solution, Task};
-use search::{Settings, improve};
+use search::{Settings, core_rebuild, improve};
 
 struct Arguments {
     input: String,
@@ -38,6 +38,8 @@ struct Arguments {
     /// Per-puzzle time grows as (program length)^exponent, keeping the total budget; 0 is uniform.
     size_exponent: f64,
     settings: Settings,
+    /// R35 diagnostic instead of a search: (min_reach, orders) for [`search::core_rebuild`].
+    core_rebuild: Option<(usize, usize)>,
 }
 
 fn parse_arguments() -> Arguments {
@@ -49,6 +51,7 @@ fn parse_arguments() -> Arguments {
         threads: 0,
         size_exponent: 0.0,
         settings: Settings::default(),
+        core_rebuild: None,
     };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
@@ -143,6 +146,31 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.rematerialize = value.parse().expect("--rematerialize")
             }
             "--walk-pick" => arguments.settings.walk_pick = value.parse().expect("--walk-pick"),
+            "--core-rebuild" => {
+                // min_reach:orders
+                let fields: Vec<&str> = value.split(':').collect();
+                arguments.core_rebuild = Some((
+                    fields[0].parse().expect("--core-rebuild min_reach"),
+                    fields
+                        .get(1)
+                        .map_or(20, |text| text.parse().expect("--core-rebuild orders")),
+                ));
+            }
+            "--core-share" => arguments.settings.core_share = value.parse().expect("--core-share"),
+            "--core-register-penalty" => {
+                arguments.settings.core_register_penalty =
+                    value.parse().expect("--core-register-penalty")
+            }
+            "--core-min-reach" => {
+                arguments.settings.core_min_reach = value.parse().expect("--core-min-reach")
+            }
+            "--core-temperature" => {
+                let fields: Vec<&str> = value.split(':').collect();
+                arguments.settings.core_temperature = (
+                    fields[0].parse().expect("--core-temperature start"),
+                    fields[1].parse().expect("--core-temperature end"),
+                );
+            }
             "--relink-walks" => {
                 arguments.settings.relink_walks = value.parse().expect("--relink-walks")
             }
@@ -269,6 +297,25 @@ fn main() {
         File::create(&arguments.output).expect("create output"),
     ));
     let settings = arguments.settings;
+    if let Some((min_reach, orders)) = arguments.core_rebuild {
+        timed.par_iter().with_max_len(1).for_each(|(_, task)| {
+            let Some(report) = core_rebuild(task, &settings, min_reach, orders, arguments.seed)
+            else {
+                return;
+            };
+            let line = serde_json::json!({
+                "id": task.id,
+                "length": report.length,
+                "core": report.core,
+                "rebuilt": report.rebuilt,
+                "program": report.program,
+            });
+            let mut writer = writer.lock().expect("writer lock");
+            writeln!(writer, "{line}").expect("write");
+        });
+        writer.lock().expect("writer lock").flush().expect("flush");
+        return;
+    }
     let done = AtomicUsize::new(0);
     let saved = AtomicUsize::new(0);
     let total = timed.len();

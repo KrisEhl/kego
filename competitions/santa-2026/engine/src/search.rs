@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::arithmetic::{Definition, Value, find_definition, partner_candidates};
+use crate::arithmetic::{Definition, Operator, Value, apply, find_definition, partner_candidates};
 use crate::beam::{self, BeamSettings};
 use crate::closure::ClosurePool;
 use crate::gpu;
@@ -152,6 +152,14 @@ pub struct Settings {
     /// Relink the elite sets pairwise and walk on from the best set on a path; when false the
     /// last walk starts from the shortest elite set instead (the restarts-only control).
     pub relink_paths: bool,
+    /// Share of the walk time spent first on the R35 core search (0 disables it).
+    pub core_share: f64,
+    /// Values at least this many targets read form the shared core.
+    pub core_min_reach: usize,
+    /// Annealing temperature of the core search, start and end (instructions).
+    pub core_temperature: (f64, f64),
+    /// Instructions charged per register over the limit in the core search's objective.
+    pub core_register_penalty: f64,
 }
 
 impl Default for Settings {
@@ -234,6 +242,10 @@ impl Default for Settings {
             relink_walks: 0,
             relink_share: 0.5,
             relink_paths: true,
+            core_share: 0.0,
+            core_min_reach: 2,
+            core_temperature: (1.0, 0.1),
+            core_register_penalty: 1.0,
         }
     }
 }
@@ -2148,6 +2160,237 @@ fn relink_search(
     (best_nodes, iterations)
 }
 
+/// Computed value -> number of targets whose derivation reads it (a target counts itself).
+fn target_reach(problem: &Problem, nodes: &[(Value, Definition)]) -> FxHashMap<Value, usize> {
+    let definitions: FxHashMap<Value, Definition> = nodes.iter().copied().collect();
+    let mut reach: FxHashMap<Value, usize> = FxHashMap::default();
+    let mut seen: FxHashSet<Value> = FxHashSet::default();
+    for &target in &problem.targets {
+        if !definitions.contains_key(&target) {
+            continue;
+        }
+        seen.clear();
+        let mut stack = vec![target];
+        while let Some(value) = stack.pop() {
+            let Some(definition) = definitions.get(&value) else {
+                continue;
+            };
+            if !seen.insert(value) {
+                continue;
+            }
+            *reach.entry(value).or_insert(0) += 1;
+            stack.push(definition.left);
+            stack.push(definition.right);
+        }
+    }
+    reach
+}
+
+/// Rebuild every target from `core` (and the starting values) with the repair; dead values pruned.
+fn rebuild_from_core(
+    problem: &Problem,
+    settings: &Settings,
+    core: &[Value],
+    random: &mut Random,
+) -> Vec<(Value, Definition)> {
+    let mut targets = problem.targets.clone();
+    for index in (1..targets.len()).rev() {
+        targets.swap(index, random.below(index + 1));
+    }
+    let mut pool = ClosurePool::new(&problem.starting_values, problem.value_limit);
+    pool.derive_all(core);
+    pool.build_table();
+    let mut repairer = Repairer::new(&mut pool, &settings.repair, random);
+    for &target in &targets {
+        repairer.build(target);
+    }
+    prune_dead(problem, &pool.nodes)
+}
+
+/// Values of `nodes` that at least `min_reach` targets read, in derivation order.
+fn shared_core(problem: &Problem, nodes: &[(Value, Definition)], min_reach: usize) -> Vec<Value> {
+    let reach = target_reach(problem, nodes);
+    nodes
+        .iter()
+        .map(|&(value, _)| value)
+        .filter(|value| reach.get(value).is_some_and(|&count| count >= min_reach))
+        .collect()
+}
+
+/// R35 core search: annealing over programs where a move edits only the shared core (drop a
+/// value, add one made from two core or starting values, or both) and every target's private
+/// chain is then rebuilt from the edited core. Keeps fitting programs shorter than the best.
+/// Returns the shortest set found (which may not fit the registers) and the number of moves.
+#[allow(clippy::too_many_arguments)]
+fn core_search(
+    task: &Task,
+    problem: &Problem,
+    settings: &Settings,
+    seed_nodes: &[(Value, Definition)],
+    seconds: f64,
+    random: &mut Random,
+    best_length: &mut usize,
+    best_program: &mut Option<Vec<Instruction>>,
+) -> (Vec<(Value, Definition)>, u64) {
+    let started = Instant::now();
+    let mut current = seed_nodes.to_vec();
+    let mut core = shared_core(problem, &current, settings.core_min_reach);
+    let start_rebuilt = rebuild_from_core(problem, settings, &core, random).len();
+    let objective_settings = Settings {
+        register_penalty: settings.core_register_penalty,
+        ..settings.clone()
+    };
+    let (_, mut current_objective) = evaluate(problem, &objective_settings, &current, random);
+    // The set with the lowest objective: the walk's start.
+    let mut shortest = current.clone();
+    let mut shortest_objective = current_objective;
+    let mut peaks_over = 0u64;
+    let mut moves = 0u64;
+    let mut accepted = 0u64;
+    let mut gains = 0usize;
+    let (temperature_start, temperature_end) = settings.core_temperature;
+    let operators = [
+        Operator::Add,
+        Operator::Subtract,
+        Operator::Multiply,
+        Operator::Divide,
+    ];
+    loop {
+        let elapsed = started.elapsed().as_secs_f64();
+        if elapsed >= seconds {
+            break;
+        }
+        moves += 1;
+        let temperature =
+            temperature_start * (temperature_end / temperature_start).powf(elapsed / seconds);
+        let mut candidate = core.clone();
+        let kind = random.unit();
+        if kind < 0.7 && !candidate.is_empty() {
+            candidate.remove(random.below(candidate.len()));
+        }
+        if kind >= 0.4 {
+            let operands: Vec<Value> = problem
+                .starting_values
+                .iter()
+                .chain(candidate.iter())
+                .copied()
+                .collect();
+            for _ in 0..16 {
+                let a = operands[random.below(operands.len())];
+                let b = operands[random.below(operands.len())];
+                let (larger, smaller) = if a >= b { (a, b) } else { (b, a) };
+                let operator = operators[random.below(operators.len())];
+                if let Some(value) = apply(operator, larger, smaller, problem.value_limit) {
+                    if value > 1 && !operands.contains(&value) {
+                        candidate.push(value);
+                        break;
+                    }
+                }
+            }
+        }
+        let rebuilt = rebuild_from_core(problem, settings, &candidate, random);
+        let threshold = current_objective - temperature * random.unit().max(1e-300).ln();
+        if rebuilt.len() as f64 > threshold {
+            continue;
+        }
+        let (peak, objective) = evaluate(problem, &objective_settings, &rebuilt, random);
+        if objective > threshold {
+            continue;
+        }
+        if peak > problem.registers {
+            peaks_over += 1;
+        }
+        accepted += 1;
+        current_objective = objective;
+        if objective < shortest_objective {
+            shortest = rebuilt.clone();
+            shortest_objective = objective;
+        }
+        if rebuilt.len() < *best_length {
+            if let Some(program) =
+                emit(task, problem, &rebuilt, random).filter(|program| program.len() < *best_length)
+            {
+                gains += *best_length - program.len();
+                *best_length = program.len();
+                *best_program = Some(program);
+            }
+        }
+        core = shared_core(problem, &rebuilt, settings.core_min_reach);
+        current = rebuilt;
+    }
+    if std::env::var_os("ELF_DEBUG").is_some() {
+        eprintln!(
+            "{} core search: start {} (core {}, first rebuild {start_rebuilt}), {moves} moves, {accepted} accepted ({peaks_over} over the registers), best objective {shortest_objective:.1} at {}, final {} (core {}), {gains} saved",
+            task.id,
+            seed_nodes.len(),
+            shared_core(problem, seed_nodes, settings.core_min_reach).len(),
+            shortest.len(),
+            current.len(),
+            core.len()
+        );
+    }
+    (shortest, moves)
+}
+
+/// Result of [`core_rebuild`].
+pub struct CoreReport {
+    pub length: usize,
+    pub core: usize,
+    pub rebuilt: usize,
+    pub program: Option<Vec<Instruction>>,
+}
+
+/// R35 diagnostic: keep only the program's shared core (values at least `min_reach` targets read),
+/// drop every private chain and rebuild all targets from the core with the repair, over `orders`
+/// random target orders. Reports the shortest rebuilt set and its program if it fits.
+pub fn core_rebuild(
+    task: &Task,
+    settings: &Settings,
+    min_reach: usize,
+    orders: usize,
+    seed: u64,
+) -> Option<CoreReport> {
+    let problem = Problem::new(task);
+    let mut random = Random::new(seed ^ fxhash_str(&task.id));
+    let values = replay(task, task.program.as_ref()?).ok()?;
+    let nodes = construct_from(&problem, settings, &values, &mut random);
+    let reach = target_reach(&problem, &nodes);
+    let core: Vec<Value> = nodes
+        .iter()
+        .map(|&(value, _)| value)
+        .filter(|value| reach.get(value).is_some_and(|&count| count >= min_reach))
+        .collect();
+    let mut best: Option<Vec<(Value, Definition)>> = None;
+    let mut targets = problem.targets.clone();
+    for _ in 0..orders.max(1) {
+        for index in (1..targets.len()).rev() {
+            targets.swap(index, random.below(index + 1));
+        }
+        let mut pool = ClosurePool::new(&problem.starting_values, problem.value_limit);
+        pool.derive_all(&core);
+        pool.build_table();
+        let mut repairer = Repairer::new(&mut pool, &settings.repair, &mut random);
+        for &target in &targets {
+            repairer.build(target);
+        }
+        let rebuilt = prune_dead(&problem, &pool.nodes);
+        if best
+            .as_ref()
+            .is_none_or(|nodes| rebuilt.len() < nodes.len())
+        {
+            best = Some(rebuilt);
+        }
+    }
+    let best = best?;
+    let program = emit(task, &problem, &best, &mut random);
+    Some(CoreReport {
+        length: nodes.len(),
+        core: core.len(),
+        rebuilt: best.len(),
+        program,
+    })
+}
+
 pub struct Outcome {
     pub program: Option<Vec<Instruction>>,
     pub start_length: Option<usize>,
@@ -2259,7 +2502,31 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             }
             _ => (seed_nodes.clone(), None),
         };
-        let walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
+        let mut walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
+        let (walk_seed, reference_order) = if settings.core_share > 0.0 {
+            let core_seconds = walk_seconds * settings.core_share;
+            walk_seconds -= core_seconds;
+            let (shortest, moves) = core_search(
+                task,
+                &problem,
+                settings,
+                &walk_seed,
+                core_seconds,
+                &mut random,
+                &mut best_length,
+                &mut best_program,
+            );
+            walk_iterations += moves;
+            // The walk polishes the core search's shortest set, even one that does not fit the
+            // registers yet: it only keeps programs that fit.
+            if shortest.len() < walk_seed.len() {
+                (shortest, None)
+            } else {
+                (walk_seed, reference_order)
+            }
+        } else {
+            (walk_seed, reference_order)
+        };
         let (nodes, iterations) = if settings.relink_walks > 0 {
             relink_search(
                 task,
@@ -2286,7 +2553,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             );
             (nodes, iterations)
         };
-        walk_iterations = iterations;
+        walk_iterations += iterations;
         if debug {
             eprintln!(
                 "{} walk: {iterations} iterations, best {best_length}",
