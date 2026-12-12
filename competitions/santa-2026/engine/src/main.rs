@@ -162,6 +162,12 @@ fn parse_arguments() -> Arguments {
                     value.parse().expect("--core-register-penalty")
             }
             "--core-local" => arguments.settings.core_local = value.parse().expect("--core-local"),
+            "--core-rounds" => {
+                arguments.settings.core_rounds = value.parse().expect("--core-rounds")
+            }
+            "--core-min-length" => {
+                arguments.settings.core_min_length = value.parse().expect("--core-min-length")
+            }
             "--core-min-reach" => {
                 arguments.settings.core_min_reach = value.parse().expect("--core-min-reach")
             }

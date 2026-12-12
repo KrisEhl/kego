@@ -165,6 +165,8 @@ pub struct Settings {
     pub core_local: bool,
     /// The core search runs only on programs at least this long (it does not pay below 150).
     pub core_min_length: usize,
+    /// Alternate core search and walk this many times, each round starting from the best program.
+    pub core_rounds: usize,
 }
 
 impl Default for Settings {
@@ -253,6 +255,7 @@ impl Default for Settings {
             core_register_penalty: 1.0,
             core_local: true,
             core_min_length: 150,
+            core_rounds: 1,
         }
     }
 }
@@ -2195,8 +2198,11 @@ fn target_reach(problem: &Problem, nodes: &[(Value, Definition)]) -> FxHashMap<V
 
 /// The program's own nodes: each computed value with the instruction that first computes it, dead
 /// values pruned.
-fn program_nodes(task: &Task, problem: &Problem) -> Option<Vec<(Value, Definition)>> {
-    let program = task.program.as_ref()?;
+fn program_nodes(
+    task: &Task,
+    problem: &Problem,
+    program: &[Instruction],
+) -> Option<Vec<(Value, Definition)>> {
     let mut registers: Vec<Option<Value>> = vec![None; task.registers];
     for (index, &value) in task.starting_values.iter().enumerate() {
         registers[index] = Some(value);
@@ -2270,6 +2276,7 @@ fn core_search(
     settings: &Settings,
     seed_nodes: &[(Value, Definition)],
     reference_order: Option<&[Value]>,
+    program: Option<&[Instruction]>,
     seconds: f64,
     random: &mut Random,
     best_length: &mut usize,
@@ -2277,7 +2284,8 @@ fn core_search(
 ) -> (Vec<Value>, u64) {
     let started = Instant::now();
     // The program's own definitions fit the registers far better than re-derived ones.
-    let mut current = program_nodes(task, problem)
+    let mut current = program
+        .and_then(|program| program_nodes(task, problem, program))
         .filter(|nodes| nodes.len() <= seed_nodes.len())
         .unwrap_or_else(|| seed_nodes.to_vec());
     let mut positions: FxHashMap<Value, f64> = FxHashMap::default();
@@ -2546,7 +2554,7 @@ pub fn core_rebuild(
 ) -> Option<CoreReport> {
     let problem = Problem::new(task);
     let mut random = Random::new(seed ^ fxhash_str(&task.id));
-    let nodes = program_nodes(task, &problem)?;
+    let nodes = program_nodes(task, &problem, task.program.as_ref()?)?;
     let core = shared_core(&problem, &nodes, min_reach);
     let mut best: Option<Vec<(Value, Definition)>> = None;
     for _ in 0..orders.max(1) {
@@ -2680,9 +2688,77 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             _ => (seed_nodes.clone(), None),
         };
         let mut walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
+        let eligible = settings.core_share > 0.0 && walk_seed.len() >= settings.core_min_length;
+        let round_values: Vec<Value>;
+        let round_program: Option<Vec<Instruction>>;
+        let (walk_seed, reference_order) = if eligible && settings.core_rounds > 1 {
+            let rounds = settings.core_rounds;
+            let round_seconds = walk_seconds / rounds as f64;
+            for _ in 1..rounds {
+                let program = best_program.clone().or_else(|| task.program.clone());
+                let Some(program) = program else { break };
+                let Ok(values) = replay(task, &program) else {
+                    break;
+                };
+                let nodes = construct_from(&problem, settings, &values, &mut random);
+                let (shortest, moves) = core_search(
+                    task,
+                    &problem,
+                    settings,
+                    &nodes,
+                    Some(&values),
+                    Some(&program),
+                    round_seconds * settings.core_share,
+                    &mut random,
+                    &mut best_length,
+                    &mut best_program,
+                );
+                walk_iterations += moves;
+                let (start, order): (Vec<(Value, Definition)>, Vec<Value>) =
+                    if shortest.len() < nodes.len() {
+                        let mut set = load_triples(&problem, &shortest);
+                        let positions: FxHashMap<Value, f64> = shortest
+                            .iter()
+                            .enumerate()
+                            .map(|(step, &value)| (value, step as f64))
+                            .collect();
+                        match guided_nodes(&mut set, &positions) {
+                            Some(start) => (start, shortest),
+                            None => (nodes, values),
+                        }
+                    } else {
+                        (nodes, values)
+                    };
+                let (_, iterations, _) = triple_walk(
+                    task,
+                    &problem,
+                    settings,
+                    &start,
+                    Some(&order),
+                    round_seconds * (1.0 - settings.core_share),
+                    &mut random,
+                    &mut best_length,
+                    &mut best_program,
+                );
+                walk_iterations += iterations;
+            }
+            walk_seconds = round_seconds;
+            round_program = best_program.clone().or_else(|| task.program.clone());
+            match round_program.as_ref().and_then(|program| replay(task, program).ok()) {
+                Some(values) => {
+                    let nodes = construct_from(&problem, settings, &values, &mut random);
+                    round_values = values;
+                    (nodes, Some(round_values.as_slice()))
+                }
+                None => (walk_seed, reference_order),
+            }
+        } else {
+            round_program = None;
+            (walk_seed, reference_order)
+        };
         let core_order: Vec<Value>;
         let (walk_seed, reference_order) =
-            if settings.core_share > 0.0 && walk_seed.len() >= settings.core_min_length {
+            if eligible {
                 let core_seconds = walk_seconds * settings.core_share;
                 walk_seconds -= core_seconds;
                 let (shortest, moves) = core_search(
@@ -2691,6 +2767,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
                     settings,
                     &walk_seed,
                     reference_order,
+                    round_program.as_deref().or(task.program.as_deref()),
                     core_seconds,
                     &mut random,
                     &mut best_length,
