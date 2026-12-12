@@ -110,6 +110,7 @@ def solve_window(
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = seconds
     solver.parameters.num_workers = workers
+    solver.parameters.stop_after_first_solution = True  # any fit will do
     status = solver.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return None
@@ -159,20 +160,75 @@ def allocate(puzzle: Puzzle, steps: list[Step]) -> Program | None:
     return program
 
 
+def widen(
+    puzzle: Puzzle, steps: list[Step], begin: int, end: int, sink: int, hoist: int
+) -> tuple[list[Step], int, int]:
+    """Move movable steps from outside the window into it, so the window can fix pressure that
+    only passes through it. Sunk: steps before the window whose value no earlier step reads
+    (nearest first). Hoisted: steps after the window whose operands are all known by the end of
+    the window (nearest first). Returns the rearranged steps (still a valid order) and the
+    widened window bounds."""
+    before, window, after = steps[:begin], steps[begin:end], steps[end:]
+    read_before: dict[int, int] = {}
+    for index, (_, _, left, right) in enumerate(before):
+        read_before[left] = index
+        read_before[right] = index
+    sunk_indices: set[int] = set()
+    for index in range(len(before) - 1, -1, -1):
+        if len(sunk_indices) >= sink:
+            break
+        value = before[index][0]
+        # A value read only by sunk steps may sink too (they all keep their relative order).
+        readers = [reader for reader, step in enumerate(before) if value in step[2:]]
+        if all(reader in sunk_indices for reader in readers):
+            sunk_indices.add(index)
+    sunk = [step for index, step in enumerate(before) if index in sunk_indices]
+    kept_before = [step for index, step in enumerate(before) if index not in sunk_indices]
+    known = set(puzzle.starting_values) | {step[0] for step in steps[:end]}
+    hoisted: list[Step] = []
+    kept_after: list[Step] = []
+    for step in after:
+        if len(hoisted) < hoist and step[2] in known and step[3] in known:
+            hoisted.append(step)
+            known.add(step[0])
+        else:
+            kept_after.append(step)
+    new_window = sunk + window + hoisted
+    new_begin = len(kept_before)
+    return kept_before + new_window + kept_after, new_begin, new_begin + len(new_window)
+
+
 def fit(
-    puzzle: Puzzle, value_set: ValueSet, best_length: int, window: int, seconds: float, workers: int
+    puzzle: Puzzle,
+    value_set: ValueSet,
+    best_length: int,
+    window: int,
+    seconds: float,
+    workers: int,
+    sink: int = 0,
+    hoist: int = 0,
 ) -> Program | None:
     steps: list[Step] = [tuple(node) for node in value_set.nodes]  # type: ignore[misc]
     slack = best_length - 1 - len(steps)
     if slack < 0:
         return None
-    for _ in range(8):
+    for _ in range(12):
         counts = held_counts(puzzle, steps)
         if max(counts) <= puzzle.registers:
             return allocate(puzzle, steps)
         peak_index = max(range(len(counts)), key=lambda index: counts[index])
-        begin = max(0, peak_index - window // 2)
-        end = min(len(steps), begin + window)
+        # The values needed after the window are fixed by the order outside it, so both window
+        # boundaries must sit where the pressure is already within the registers: cover the whole
+        # overflow zone around the peak, plus a margin, but at least ``window`` steps.
+        begin = end = peak_index
+        while begin > 0 and counts[begin - 1] > puzzle.registers - 2:
+            begin -= 1
+        while end < len(steps) and counts[end] > puzzle.registers - 2:
+            end += 1
+        margin = max(0, window - (end - begin)) // 2 + 4
+        begin, end = max(0, begin - margin), min(len(steps), end + margin)
+        if sink or hoist:
+            steps, begin, end = widen(puzzle, steps, begin, end, sink, hoist)
         extra = min(slack, 3)
         new_window = None
         for extra_slots in range(0, extra + 1):
@@ -193,6 +249,9 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=20, help="CP-SAT time per window")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--sets-per-puzzle", type=int, default=3, help="shortest distinct sets tried per puzzle")
+    parser.add_argument("--sink", type=int, default=0, help="steps sunk into each window from before it")
+    parser.add_argument("--hoist", type=int, default=0, help="steps hoisted into each window from after it")
+    parser.add_argument("--limit", type=int, default=0, help="puzzles to try (0: all)")
     parser.add_argument("--dry-run", action="store_true", help="report only; do not touch the store")
     arguments = parser.parse_args()
 
@@ -201,14 +260,24 @@ def main() -> None:
     near_misses = load_near_misses(arguments.near_miss)
     print(f"{sum(map(len, near_misses.values()))} distinct near-miss sets on {len(near_misses)} puzzles")
     kept = 0
-    for puzzle_id, value_sets in sorted(near_misses.items()):
+    items = sorted(near_misses.items())
+    for puzzle_id, value_sets in items[: arguments.limit or None]:
         puzzle = puzzles_by_id[puzzle_id]
         for value_set in value_sets[: arguments.sets_per_puzzle]:
             best_length = len(best[puzzle_id]["program"])
             if len(value_set.nodes) >= best_length:
                 continue
             started = time.time()
-            program = fit(puzzle, value_set, best_length, arguments.window, arguments.seconds, arguments.workers)
+            program = fit(
+                puzzle,
+                value_set,
+                best_length,
+                arguments.window,
+                arguments.seconds,
+                arguments.workers,
+                arguments.sink,
+                arguments.hoist,
+            )
             line = f"{puzzle_id}: set {len(value_set.nodes)} peak {value_set.peak}, best {best_length}"
             if program is None:
                 print(f"{line}: no fit ({time.time() - started:.0f}s)", flush=True)

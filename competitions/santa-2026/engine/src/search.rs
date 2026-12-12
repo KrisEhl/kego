@@ -255,7 +255,7 @@ impl Default for Settings {
             core_register_penalty: 1.0,
             core_local: true,
             core_min_length: 150,
-            core_rounds: 1,
+            core_rounds: 3,
         }
     }
 }
