@@ -122,6 +122,81 @@ def solve_window(
     return new_window
 
 
+def reorder_window(
+    puzzle: Puzzle, steps: list[Step], begin: int, end: int, seconds: float, workers: int
+) -> list[Step] | None:
+    """Reorder ``steps[begin:end]`` (no recomputation) so the window never holds more values than
+    there are registers. A permutation model (one position per step), which CP-SAT solves in
+    seconds where the slot model of ``solve_window`` times out on windows of 50 to 100 steps.
+    Holding follows ``held_counts``: an operand frees its register at its last read, a value
+    nobody reads holds one only while it is written."""
+    window, before, after = steps[begin:end], steps[:begin], steps[end:]
+    needed_after = {operand for step in after for operand in step[2:]}
+    read_in_window = {operand for step in window for operand in step[2:]}
+    available = set(puzzle.starting_values) | {step[0] for step in before}
+    live_in = sorted(value for value in available if value in read_in_window or value in needed_after)
+    if len(live_in) > puzzle.registers:
+        return None
+    values = live_in + [step[0] for step in window]
+    index_of = {value: index for index, value in enumerate(values)}
+    live_count, node_count = len(live_in), len(window)
+
+    model = cp_model.CpModel()
+    position = [model.new_int_var(0, node_count - 1, f"p{node}") for node in range(node_count)]
+    model.add_all_different(position)
+    readers: dict[int, list[int]] = {index: [] for index in range(len(values))}
+    for node, (_, _, left, right) in enumerate(window):
+        for operand in {left, right}:
+            operand_index = index_of.get(operand)
+            if operand_index is None:
+                continue
+            readers[operand_index].append(node)
+            if operand_index >= live_count:
+                model.add(position[operand_index - live_count] < position[node])
+    last_read: list[cp_model.IntVar | None] = []
+    for index in range(len(values)):
+        if values[index] in needed_after:
+            last_read.append(None)  # held to the end of the window
+            continue
+        variable = model.new_int_var(-1, node_count - 1, f"last{index}")
+        if readers[index]:
+            model.add_max_equality(variable, [position[node] for node in readers[index]])
+        else:
+            model.add(variable == position[index - live_count])
+        last_read.append(variable)
+    for slot in range(node_count):
+        held_terms = []
+        for index in range(len(values)):
+            defined = model.new_bool_var("")
+            if index < live_count:
+                model.add(defined == 1)
+            else:
+                model.add(position[index - live_count] <= slot).only_enforce_if(defined)
+                model.add(position[index - live_count] > slot).only_enforce_if(defined.Not())
+            variable = last_read[index]
+            if variable is None:
+                held_terms.append(defined)
+                continue
+            threshold = slot + 1 if readers[index] else slot
+            alive = model.new_bool_var("")
+            model.add(variable >= threshold).only_enforce_if(alive)
+            model.add(variable < threshold).only_enforce_if(alive.Not())
+            held = model.new_bool_var("")
+            model.add_bool_and([defined, alive]).only_enforce_if(held)
+            model.add_bool_or([defined.Not(), alive.Not()]).only_enforce_if(held.Not())
+            held_terms.append(held)
+        model.add(sum(held_terms) <= puzzle.registers)
+    for node in range(node_count):
+        model.add_hint(position[node], node)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = seconds
+    solver.parameters.num_workers = workers
+    if solver.solve(model) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None
+    return sorted(window, key=lambda step: solver.value(position[window.index(step)]))
+
+
 def allocate(puzzle: Puzzle, steps: list[Step]) -> Program | None:
     """Registers for ``steps`` (values may repeat: a recomputation reuses the newest copy)."""
     # needed_after[index]: values whose next event after step ``index`` is a read (not a
@@ -229,9 +304,9 @@ def fit(
         begin, end = max(0, begin - margin), min(len(steps), end + margin)
         if sink or hoist:
             steps, begin, end = widen(puzzle, steps, begin, end, sink, hoist)
-        extra = min(slack, 3)
-        new_window = None
-        for extra_slots in range(0, extra + 1):
+        new_window = reorder_window(puzzle, steps, begin, end, seconds, workers)
+        extra = min(slack, 3) if new_window is None else 0
+        for extra_slots in range(1, extra + 1):
             new_window = solve_window(puzzle, steps, begin, end, extra_slots, seconds, workers)
             if new_window is not None:
                 break
