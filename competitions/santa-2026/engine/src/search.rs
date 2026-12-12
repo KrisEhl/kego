@@ -163,6 +163,8 @@ pub struct Settings {
     /// Local core moves: keep every node not derived from a removed core value (with its own
     /// definition) and rebuild only what it loses, instead of every private chain.
     pub core_local: bool,
+    /// The core search runs only on programs at least this long (it does not pay below 150).
+    pub core_min_length: usize,
 }
 
 impl Default for Settings {
@@ -250,6 +252,7 @@ impl Default for Settings {
             core_temperature: (1.0, 0.1),
             core_register_penalty: 1.0,
             core_local: true,
+            core_min_length: 150,
         }
     }
 }
@@ -2363,6 +2366,11 @@ fn core_search(
         }
         let (peak, order, program) =
             fit_guided(task, problem, &rebuilt, &positions, anneal, random);
+        if program.is_none() && rebuilt.len() < *best_length {
+            let ordered: Vec<(Value, Definition)> =
+                order.iter().map(|&index| rebuilt[index]).collect();
+            record_near_miss(task, &ordered, peak, problem.registers);
+        }
         let candidate_objective = objective(rebuilt.len(), peak);
         if candidate_objective > threshold {
             continue;
@@ -2673,41 +2681,42 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
         };
         let mut walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
         let core_order: Vec<Value>;
-        let (walk_seed, reference_order) = if settings.core_share > 0.0 {
-            let core_seconds = walk_seconds * settings.core_share;
-            walk_seconds -= core_seconds;
-            let (shortest, moves) = core_search(
-                task,
-                &problem,
-                settings,
-                &walk_seed,
-                reference_order,
-                core_seconds,
-                &mut random,
-                &mut best_length,
-                &mut best_program,
-            );
-            walk_iterations += moves;
-            // The walk polishes the core search's shortest set, even one that does not fit the
-            // registers yet: it only keeps programs that fit.
-            if shortest.len() < walk_seed.len() {
-                core_order = shortest;
-                let mut set = load_triples(&problem, &core_order);
-                let positions: FxHashMap<Value, f64> = core_order
-                    .iter()
-                    .enumerate()
-                    .map(|(step, &value)| (value, step as f64))
-                    .collect();
-                match guided_nodes(&mut set, &positions) {
-                    Some(nodes) => (nodes, Some(core_order.as_slice())),
-                    None => (walk_seed, reference_order),
+        let (walk_seed, reference_order) =
+            if settings.core_share > 0.0 && walk_seed.len() >= settings.core_min_length {
+                let core_seconds = walk_seconds * settings.core_share;
+                walk_seconds -= core_seconds;
+                let (shortest, moves) = core_search(
+                    task,
+                    &problem,
+                    settings,
+                    &walk_seed,
+                    reference_order,
+                    core_seconds,
+                    &mut random,
+                    &mut best_length,
+                    &mut best_program,
+                );
+                walk_iterations += moves;
+                // The walk polishes the core search's shortest set, even one that does not fit the
+                // registers yet: it only keeps programs that fit.
+                if shortest.len() < walk_seed.len() {
+                    core_order = shortest;
+                    let mut set = load_triples(&problem, &core_order);
+                    let positions: FxHashMap<Value, f64> = core_order
+                        .iter()
+                        .enumerate()
+                        .map(|(step, &value)| (value, step as f64))
+                        .collect();
+                    match guided_nodes(&mut set, &positions) {
+                        Some(nodes) => (nodes, Some(core_order.as_slice())),
+                        None => (walk_seed, reference_order),
+                    }
+                } else {
+                    (walk_seed, reference_order)
                 }
             } else {
                 (walk_seed, reference_order)
-            }
-        } else {
-            (walk_seed, reference_order)
-        };
+            };
         let (nodes, iterations) = if settings.relink_walks > 0 {
             relink_search(
                 task,
