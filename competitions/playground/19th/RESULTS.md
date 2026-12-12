@@ -21,6 +21,68 @@ early stopping. One-page overview of both datasets (no quantum comparison):
 - **19th's training mode barely matters.** Instant, standard, high and ultra land within about
   0.002 AUC of each other at every size tested; ultra takes up to 10x longer for no clear gain.
 - Leads are small in absolute terms: at most +0.007 AUC on heart and +0.010 on fraud.
+- **AutoML does not change the picture** (see [AutoML baselines](#automl-baselines-2026-12-11)).
+  Given up to an hour per size, AutoGluon and FLAML trail 19th at the same sizes as the classical
+  models, tie it at the same sizes and beat it only on the full fraud data.
+
+# AutoML baselines (2026-12-11)
+
+AutoGluon 1.6.3 (`best_quality` preset) and FLAML 2.8.0 trained on the same training samples and
+raw columns as 19th and the classical models, and were scored on the same holdouts. The time budget
+grows with the training size: 5 minutes below 1,000 rows, 15 below 5,000, 30 below 20,000 and 60
+above. Everything ran on one Apple-silicon MacBook Pro, CPU only. AutoGluon's neural-network models
+(`NN_TORCH`, `FASTAI`) were left out because on macOS they hang AutoGluon's parallel fold workers.
+Each side of the bootstrap is a single prediction file (19th standard, Fast model, November runs).
+Sources: `benchmark/<dataset>/results/comparison_vs_automl.csv` (leads) and `automl_runs.csv`
+(run times, best model, inner validation AUC). Code: `automl/automl_runner.py`, `automl/run_all.sh`.
+
+## Summary
+
+- **Same pattern as against the classical models.** 19th is clearly ahead of both frameworks up to
+  700 rows on heart and up to 20,000 rows on fraud. On heart from 2,000 rows, and on fraud at
+  100,000 and 200,000 rows, the differences are within noise.
+- **AutoML beats 19th only on the full fraud data**: AutoGluon by 0.0031 and FLAML by 0.0039. Both
+  confirm the classical finding: 19th levels off near 0.943 on fraud while tree models keep
+  improving. Neither does better than tuned XGBoost there (0.9471 vs FLAML 0.9469, AutoGluon 0.9461).
+- **FLAML fails on very small, imbalanced samples.** At fraud 1,000 rows (17 frauds) it scored 0.999
+  on its own validation split and 0.804 on the holdout; 19th leads by +0.092. AutoGluon's bagging
+  holds up much better (0.890, 19th +0.006).
+- **AutoGluon gets closer than FLAML at the smallest sizes** (heart 100: 19th +0.007 vs +0.021;
+  fraud 1,000-5,000), while FLAML gets closer at heart 250-700.
+- **On small samples AutoML is mostly no better than the best classical model.** Up to 700 heart
+  rows and at 1,000 fraud rows, 19th leads both frameworks by more than it leads the classical
+  opponent, with one exception: FLAML at heart 500 (+0.0038 vs +0.0070). AutoGluon narrows the
+  gap at fraud 5,000 (+0.0072 vs +0.0095), and both narrow it slightly at heart 2,000.
+- **More time would not have helped AutoGluon on heart or small fraud samples.** It finished all its
+  models in 8-11 minutes of 15-60 on heart from 2,000 rows and in 6-40 minutes on fraud up to 100,000
+  rows. FLAML always uses its full budget.
+
+## Heart disease (1,000-row holdout)
+
+| Training rows | 19th | AutoGluon | Lead | 95% interval | FLAML | Lead | 95% interval |
+|---:|---:|---:|---:|---|---:|---:|---|
+| 100 | 0.9597 | 0.9525 | +0.0072 | +0.0022 to +0.0122 | 0.9388 | +0.0208 | +0.0135 to +0.0287 |
+| 250 | 0.9628 | 0.9501 | +0.0125 | +0.0077 to +0.0174 | 0.9533 | +0.0095 | +0.0037 to +0.0153 |
+| 500 | 0.9644 | 0.9553 | +0.0091 | +0.0053 to +0.0133 | 0.9606 | +0.0038 | +0.0002 to +0.0074 |
+| 700 | 0.9639 | 0.9570 | +0.0069 | +0.0032 to +0.0107 | 0.9564 | +0.0075 | +0.0033 to +0.0119 |
+| 2,000 | 0.9650 | 0.9635 | +0.0015 | -0.0008 to +0.0038 | 0.9647 | +0.0003 | -0.0017 to +0.0024 |
+| 5,000 | 0.9664 | 0.9645 | +0.0018 | -0.0000 to +0.0039 | 0.9653 | +0.0011 | -0.0010 to +0.0031 |
+| 20,000 | 0.9666 | 0.9663 | +0.0003 | -0.0010 to +0.0016 | 0.9658 | +0.0008 | -0.0008 to +0.0025 |
+
+Lead is 19th minus the framework, from a paired bootstrap with 2,000 resamples.
+
+## Card fraud (100,000-row holdout)
+
+| Training rows | 19th | AutoGluon | Lead | 95% interval | FLAML | Lead | 95% interval |
+|---:|---:|---:|---:|---|---:|---:|---|
+| 1,000 | 0.8958 | 0.8901 | +0.0056 | +0.0015 to +0.0098 | 0.8037 | +0.0919 | +0.0821 to +0.1022 |
+| 5,000 | 0.9358 | 0.9285 | +0.0072 | +0.0051 to +0.0094 | 0.9205 | +0.0153 | +0.0123 to +0.0185 |
+| 20,000 | 0.9408 | 0.9363 | +0.0045 | +0.0028 to +0.0062 | 0.9359 | +0.0049 | +0.0029 to +0.0068 |
+| 100,000 | 0.9429 | 0.9429 | -0.0001 | -0.0011 to +0.0011 | 0.9424 | +0.0004 | -0.0010 to +0.0019 |
+| 200,000 | 0.9432 | 0.9436 | -0.0004 | -0.0014 to +0.0005 | 0.9435 | -0.0003 | -0.0021 to +0.0016 |
+| 599,960 | 0.9430 | 0.9461 | -0.0031 | -0.0042 to -0.0021 | 0.9469 | -0.0039 | -0.0053 to -0.0028 |
+
+Paired bootstrap with 1,000 resamples. AutoGluon used its full hour only at 200,000 and 599,960 rows.
 
 # Re-run on 19th 0.12 (2026-12-10)
 
@@ -338,7 +400,8 @@ early-stops on the test set, which inflates all of its scores. The example numbe
 - **One 19th run per size.** Run-to-run variation of 19th is not measured.
 - **Only `standard` mode.** `high` or `ultra` may do better, most likely at larger sizes.
 - **Untuned baselines.** LightGBM and logistic regression use fixed settings; CatBoost and
-  tuned gradient boosting were not tried.
+  tuned gradient boosting were not tried. (Since 2026-12-11, tuned XGBoost and the AutoML
+  baselines cover this; AutoGluon and FLAML both search CatBoost.)
 - **Noisy small holdout.** On the 300-row Rimay holdout, differences under about 0.01 AUC are
   within noise.
 - **Easy, synthetic data.** Playground data is generated from a real dataset; with AUC near
