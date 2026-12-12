@@ -997,6 +997,19 @@ impl TripleSet {
         blocked: &[Value],
         reached: &mut Vec<Value>,
     ) -> bool {
+        match extra {
+            Some(value) => self.derivable_many(&[value], blocked, reached),
+            None => self.derivable_many(&[], blocked, reached),
+        }
+    }
+
+    /// [`Self::derivable`] with every value of `extras` taken as given (cluster moves, R42).
+    pub fn derivable_many(
+        &mut self,
+        extras: &[Value],
+        blocked: &[Value],
+        reached: &mut Vec<Value>,
+    ) -> bool {
         self.stamp += 1;
         let stamp = self.stamp;
         let mut blocked_members = 0;
@@ -1020,7 +1033,7 @@ impl TripleSet {
             let slot = self.start_slots[index];
             seed(self, slot);
         }
-        for value in [Some(1), extra].into_iter().flatten() {
+        for &value in std::iter::once(&1).chain(extras) {
             if let Some(&slot) = self.slot_of.get(&value) {
                 seed(self, slot);
             }

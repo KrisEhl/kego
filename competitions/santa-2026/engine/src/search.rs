@@ -109,6 +109,11 @@ pub struct Settings {
     pub walk_rebuild_share: f64,
     /// Probability that a rebuild without a one- or two-value answer tries three or four values.
     pub walk_deep_probability: f64,
+    /// Share of the walk's time spent in cluster moves (R42): several targets near each other are
+    /// taken as given, everything only they need is released, and they are rebuilt jointly.
+    pub walk_cluster_share: f64,
+    /// Most targets in one cluster move (at least 2).
+    pub walk_cluster_size: usize,
     /// Programs at least this long check the registers every `walk_register_check_every`
     /// changes and return to the last fitting set when they no longer fit.
     pub walk_register_check_size: usize,
@@ -230,6 +235,8 @@ impl Default for Settings {
             walk_register_patience: 0,
             walk_rebuild_share: 0.2,
             walk_deep_probability: 0.4,
+            walk_cluster_share: 0.0,
+            walk_cluster_size: 4,
             walk_register_check_size: 60,
             walk_register_check_every: 100,
             walk_register_check_min: 8,
@@ -1029,6 +1036,232 @@ fn walk_rebuild(
     true
 }
 
+const CLUSTER_MAX_FREED: usize = 15;
+const CLUSTER_ORDERS: usize = 6;
+const CLUSTER_MAX_CHECKS: usize = 4_000;
+
+/// Values one instruction from `known` (sums, products, positive differences, exact quotients).
+fn extend_one_step(one_step: &mut FxHashSet<Value>, known: &[Value], new: Value, value_limit: Value) {
+    for &y in known.iter().chain(std::iter::once(&new)) {
+        let z = new;
+        if z <= value_limit - y {
+            one_step.insert(y + z);
+        }
+        if y > 1 && z > 1 && z <= value_limit / y {
+            one_step.insert(y * z);
+        }
+        let (high, low) = if y >= z { (y, z) } else { (z, y) };
+        if high > low {
+            one_step.insert(high - low);
+        }
+        if low > 1 && high % low == 0 {
+            one_step.insert(high / low);
+        }
+    }
+}
+
+/// Fewest new values (0, 1 or 2) that make `x` from `known`, given the values one step from
+/// `known`; `None` when it takes more. Returns the new values in build order.
+fn cheapest_rebuild(
+    x: Value,
+    known: &[Value],
+    known_set: &FxHashSet<Value>,
+    one_step: &FxHashSet<Value>,
+    is_new: &dyn Fn(Value) -> bool,
+    value_limit: Value,
+    random: &mut Random,
+) -> Option<Vec<Value>> {
+    if one_step.contains(&x) {
+        return Some(Vec::new());
+    }
+    let mut choice: Option<Value> = None;
+    let mut ties = 0usize;
+    for &k in known {
+        inverse_operands(x, k, value_limit, |w| {
+            if is_new(w) && !known_set.contains(&w) && one_step.contains(&w) {
+                ties += 1;
+                if random.below(ties) == 0 {
+                    choice = Some(w);
+                }
+            }
+        });
+    }
+    if let Some(w) = choice {
+        return Some(vec![w]);
+    }
+    let mut pair: Option<(Value, Value)> = None;
+    let mut checks = 0usize;
+    let offset = random.below(known.len().max(1));
+    for index in 0..known.len() {
+        if checks > CLUSTER_MAX_CHECKS {
+            break;
+        }
+        let k = known[(index + offset) % known.len()];
+        inverse_operands(x, k, value_limit, |w2| {
+            if !is_new(w2) || known_set.contains(&w2) {
+                return;
+            }
+            for &k2 in known {
+                checks += 1;
+                inverse_operands(w2, k2, value_limit, |w1| {
+                    if w1 != w2 && is_new(w1) && !known_set.contains(&w1) && one_step.contains(&w1) {
+                        ties += 1;
+                        if random.below(ties) == 0 {
+                            pair = Some((w1, w2));
+                        }
+                    }
+                });
+            }
+        });
+    }
+    pair.map(|(w1, w2)| vec![w1, w2])
+}
+
+/// Cluster move (R42): take a target and up to `size - 1` targets near it as given, release every
+/// value that only they need (at most `CLUSTER_MAX_FREED`), and rebuild the targets one after
+/// another so later ones can use the helpers made for earlier ones; of a few orders the cheapest
+/// is applied when it adds no more values than it freed (one more while the walk may grow).
+fn walk_cluster(
+    set: &mut TripleSet,
+    targets: &[Value],
+    value_limit: Value,
+    size: usize,
+    random: &mut Random,
+    may_grow: bool,
+    scratch: &mut RebuildScratch,
+) -> bool {
+    let members: FxHashSet<Value> = set.member_values().into_iter().collect();
+    let present: Vec<Value> = targets.iter().copied().filter(|t| members.contains(t)).collect();
+    if present.len() < 2 {
+        return false;
+    }
+    // The cluster: a random target, then targets in triples with its neighbours.
+    let first = present[random.below(present.len())];
+    let mut cluster = vec![first];
+    let mut near: Vec<Value> = Vec::new();
+    scratch.queue.clear();
+    set.neighbors(first, &mut scratch.queue);
+    for index in 0..scratch.queue.len().min(64) {
+        let helper = scratch.queue[index];
+        near.clear();
+        set.partners(helper, &mut near);
+        for &value in &near {
+            if value != first && present.contains(&value) && !cluster.contains(&value) && cluster.len() < size {
+                if random.below(2) == 0 {
+                    cluster.push(value);
+                }
+            }
+        }
+    }
+    if cluster.len() < 2 {
+        return false;
+    }
+    // Release what only the cluster needs.
+    scratch.gone.clear();
+    scratch.queue.clear();
+    for &target in &cluster {
+        set.neighbors(target, &mut scratch.queue);
+    }
+    while !scratch.queue.is_empty() && scratch.gone.len() < CLUSTER_MAX_FREED {
+        let index = random.below(scratch.queue.len());
+        let candidate = scratch.queue.swap_remove(index);
+        if cluster.contains(&candidate) || scratch.gone.contains(&candidate) || targets.contains(&candidate) {
+            continue;
+        }
+        scratch.blocked.clear();
+        scratch.blocked.extend_from_slice(&scratch.gone);
+        scratch.blocked.push(candidate);
+        if set.derivable_many(&cluster, &scratch.blocked, &mut scratch.known) {
+            scratch.gone.push(candidate);
+            set.neighbors(candidate, &mut scratch.queue);
+        }
+    }
+    let freed = scratch.gone.len();
+    if freed < 2 {
+        return false;
+    }
+    let allowed = freed + usize::from(may_grow);
+    scratch.blocked.clear();
+    scratch.blocked.extend_from_slice(&scratch.gone);
+    scratch.blocked.extend_from_slice(&cluster);
+    set.derivable(None, &scratch.blocked, &mut scratch.known);
+    let base_known = scratch.known.clone();
+    let mut base_one_step: FxHashSet<Value> = FxHashSet::default();
+    for i in 0..base_known.len() {
+        let y = base_known[i];
+        extend_one_step(&mut base_one_step, &base_known[..i], y, value_limit);
+    }
+    let gone = scratch.gone.clone();
+    let is_new = |value: Value| !members.contains(&value) || gone.contains(&value);
+    let mut best: Option<Vec<Value>> = None;
+    for _ in 0..CLUSTER_ORDERS {
+        let mut order = cluster.clone();
+        for i in (1..order.len()).rev() {
+            order.swap(i, random.below(i + 1));
+        }
+        let mut known = base_known.clone();
+        let mut known_set: FxHashSet<Value> = known.iter().copied().collect();
+        let mut one_step = base_one_step.clone();
+        let mut added: Vec<Value> = Vec::new();
+        let mut ok = true;
+        for &target in &order {
+            let Some(new_values) =
+                cheapest_rebuild(target, &known, &known_set, &one_step, &is_new, value_limit, random)
+            else {
+                ok = false;
+                break;
+            };
+            for value in new_values.into_iter().chain(std::iter::once(target)) {
+                if known_set.insert(value) {
+                    extend_one_step(&mut one_step, &known, value, value_limit);
+                    known.push(value);
+                    if value != target {
+                        added.push(value);
+                    }
+                }
+            }
+            if added.len() > allowed || best.as_ref().is_some_and(|b| added.len() >= b.len()) {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            best = Some(added);
+        }
+    }
+    let Some(new_values) = best else {
+        return false;
+    };
+    // A rebuild that reuses only released values changes nothing.
+    if new_values.iter().all(|value| members.contains(value)) {
+        return false;
+    }
+    let mut added: Vec<Value> = Vec::new();
+    for value in new_values {
+        if !set.contains(value) {
+            set.enumerate(value);
+            set.add(value);
+            added.push(value);
+        }
+    }
+    let mut removed = 0;
+    for &value in &gone {
+        if set.contains(value) && set.removable(value) && set.closure_without(value) {
+            set.remove(value);
+            removed += 1;
+        }
+    }
+    if added.len() > removed + usize::from(may_grow) {
+        for &value in added.iter().rev() {
+            if set.contains(value) && set.closure_without(value) {
+                set.remove(value);
+            }
+        }
+        return false;
+    }
+    true
+}
+
 /// Three or four new values: a product near `x` corrected by an available value
 /// (`x = A * B ± R`, with A, B, R available or one step away and the product new), or a chain
 /// `x = (w1 op w2) op a` with w1, w2 one step away. Returns the new values in build order, or none.
@@ -1255,6 +1488,9 @@ pub(crate) fn triple_walk(
     let mut scratch = RebuildScratch::default();
     let mut rebuild_seconds = 0.0;
     let mut rebuilds = 0u64;
+    let mut cluster_seconds = 0.0;
+    let mut clusters = 0u64;
+    let mut clusters_kept = 0u64;
     let mut register_failures = 0u64;
     let mut failed_cost = usize::MAX;
     let mut gate_checks = 0u64;
@@ -1387,6 +1623,41 @@ pub(crate) fn triple_walk(
                 );
                 continue;
             }
+        }
+        if settings.walk_cluster_share > 0.0
+            && cluster_seconds < settings.walk_cluster_share * started.elapsed().as_secs_f64()
+        {
+            let cluster_started = Instant::now();
+            let may_grow = set.cost() < best_cost + settings.walk_slack
+                && random.unit() < up_probability.sqrt();
+            clusters += 1;
+            if walk_cluster(
+                &mut set,
+                &problem.targets,
+                problem.value_limit,
+                settings.walk_cluster_size.max(2),
+                random,
+                may_grow,
+                &mut scratch,
+            ) {
+                clusters_kept += 1;
+                changes_since_check += 1;
+            }
+            cluster_seconds += cluster_started.elapsed().as_secs_f64();
+            walk_check_best(
+                task,
+                problem,
+                &mut set,
+                random,
+                &mut best_cost,
+                &mut best_nodes,
+                best_length,
+                best_program,
+                &mut register_failures,
+                &mut failed_cost,
+                &positions,
+            );
+            continue;
         }
         let rebuild_due = if settings.walk_adaptive {
             mix.due(1)
@@ -1608,7 +1879,7 @@ pub(crate) fn triple_walk(
             );
         }
         eprintln!(
-            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}, stranded cache {} hits {} misses {} quick",
+            "{} walk stats: proposals {proposals}, swaps {accepted}, ups {ups}, rebuilds {rebuilds} in {rebuild_seconds:.2}s, clusters {clusters_kept} of {clusters} in {cluster_seconds:.2}s, register failures {register_failures}, checks {register_checks} backtracks {register_backtracks}, final cost {}, best cost {best_cost}, closures full {} incremental {} affected {:.1} of {:.1}, quick rejections {}, gate {gate_rejections} of {gate_checks}, stranded cache {} hits {} misses {} quick",
             task.id,
             set.cost(),
             set.full_closures,

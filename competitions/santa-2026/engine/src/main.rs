@@ -213,6 +213,11 @@ fn parse_arguments() -> Arguments {
             "--walk-rebuild" => {
                 arguments.settings.walk_rebuild_share = value.parse().expect("--walk-rebuild")
             }
+            "--walk-cluster" => {
+                let (share, size) = value.split_once(':').unwrap_or((value.as_str(), "4"));
+                arguments.settings.walk_cluster_share = share.parse().expect("--walk-cluster share");
+                arguments.settings.walk_cluster_size = size.parse().expect("--walk-cluster size");
+            }
             "--walk-deep" => {
                 arguments.settings.walk_deep_probability = value.parse().expect("--walk-deep")
             }
