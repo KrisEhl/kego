@@ -729,6 +729,59 @@ fn evaluate(
 pub static NEAR_MISS: OnceLock<Mutex<File>> = OnceLock::new();
 const NEAR_MISS_MARGIN: usize = 4;
 
+/// Every value the walk holds while within `ELF_POOL_SLACK` (default 0) of its best cost, one JSON line per
+/// task at the end of `improve` (engine `--value-pool PATH`), for exact recombination of the whole
+/// walk (research log R41).
+pub static VALUE_POOL: OnceLock<Mutex<File>> = OnceLock::new();
+static VALUE_POOLS: OnceLock<Mutex<FxHashMap<String, FxHashSet<Value>>>> = OnceLock::new();
+fn value_pool_slack() -> usize {
+    static SLACK: OnceLock<usize> = OnceLock::new();
+    *SLACK.get_or_init(|| {
+        std::env::var("ELF_POOL_SLACK").ok().and_then(|text| text.parse().ok()).unwrap_or(0)
+    })
+}
+/// Sample the walk state every this many checks (a state changes by one value per move).
+const VALUE_POOL_EVERY: u64 = 8;
+
+thread_local! {
+    static VALUE_POOL_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn pool_values(task: &Task, set: &TripleSet, best_cost: usize) {
+    if VALUE_POOL.get().is_none() || set.cost() > best_cost + value_pool_slack() {
+        return;
+    }
+    let calls = VALUE_POOL_CALLS.with(|cell| {
+        cell.set(cell.get() + 1);
+        cell.get()
+    });
+    if calls % VALUE_POOL_EVERY != 0 {
+        return;
+    }
+    let values = set.member_values();
+    let mut pools = VALUE_POOLS
+        .get_or_init(|| Mutex::new(FxHashMap::default()))
+        .lock()
+        .expect("value pools");
+    pools.entry(task.id.clone()).or_default().extend(values);
+}
+
+fn flush_value_pool(task: &Task, extra: &[Value]) {
+    let Some(sink) = VALUE_POOL.get() else { return };
+    let mut values = VALUE_POOLS
+        .get_or_init(|| Mutex::new(FxHashMap::default()))
+        .lock()
+        .expect("value pools")
+        .remove(&task.id)
+        .unwrap_or_default();
+    values.extend(extra.iter().copied());
+    let mut values: Vec<Value> = values.into_iter().collect();
+    values.sort_unstable();
+    let line = serde_json::json!({"id": task.id, "values": values});
+    let mut file = sink.lock().expect("value-pool sink");
+    writeln!(file, "{line}").expect("write value pool");
+}
+
 fn record_near_miss(task: &Task, nodes: &[(Value, Definition)], peak: usize, registers: usize) {
     let Some(sink) = NEAR_MISS.get() else { return };
     if peak > registers + NEAR_MISS_MARGIN {
@@ -1863,6 +1916,7 @@ fn walk_check_best(
     failed_cost: &mut usize,
     positions: &FxHashMap<Value, f64>,
 ) {
+    pool_values(task, set, *best_cost);
     if set.cost() >= *best_cost || set.cost() >= *failed_cost {
         return;
     }
@@ -2947,6 +3001,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             state.len(),
         );
     }
+    flush_value_pool(task, replayed.as_deref().unwrap_or(&[]));
     Outcome {
         program: best_program,
         start_length,

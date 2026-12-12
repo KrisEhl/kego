@@ -71,6 +71,12 @@ fn parse_arguments() -> Arguments {
                     .set(Mutex::new(file))
                     .expect("--near-miss given once");
             }
+            "--value-pool" => {
+                let file = File::create(&value).expect("--value-pool");
+                search::VALUE_POOL
+                    .set(Mutex::new(file))
+                    .expect("--value-pool given once");
+            }
             "--gpu-socket" => arguments.settings.gpu_socket = Some(value),
             "--gpu-share" => arguments.settings.gpu_share = value.parse().expect("--gpu-share"),
             "--walk-from-seed" => {
