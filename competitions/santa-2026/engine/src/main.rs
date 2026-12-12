@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 use puzzle::{Solution, Task};
-use search::{Settings, core_rebuild, improve};
+use search::{Settings, core_rebuild, improve, schedule_report};
 
 struct Arguments {
     input: String,
@@ -161,6 +161,7 @@ fn parse_arguments() -> Arguments {
                 arguments.settings.core_register_penalty =
                     value.parse().expect("--core-register-penalty")
             }
+            "--core-local" => arguments.settings.core_local = value.parse().expect("--core-local"),
             "--core-min-reach" => {
                 arguments.settings.core_min_reach = value.parse().expect("--core-min-reach")
             }
@@ -297,6 +298,18 @@ fn main() {
         File::create(&arguments.output).expect("create output"),
     ));
     let settings = arguments.settings;
+    if std::env::var_os("ELF_SCHEDULE_TEST").is_some() {
+        timed.par_iter().with_max_len(1).for_each(|(_, task)| {
+            if let Some((length, own, quick, thorough)) = schedule_report(task, arguments.seed) {
+                let line = serde_json::json!({
+                    "id": task.id, "length": length, "own": own, "quick": quick, "thorough": thorough
+                });
+                writeln!(writer.lock().expect("writer lock"), "{line}").expect("write");
+            }
+        });
+        writer.lock().expect("writer lock").flush().expect("flush");
+        return;
+    }
     if let Some((min_reach, orders)) = arguments.core_rebuild {
         timed.par_iter().with_max_len(1).for_each(|(_, task)| {
             let Some(report) = core_rebuild(task, &settings, min_reach, orders, arguments.seed)

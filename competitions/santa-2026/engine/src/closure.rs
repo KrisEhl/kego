@@ -46,6 +46,22 @@ impl ClosurePool {
         }
     }
 
+    /// Add `value` with its own `definition` (operands must be available); keeps a program's
+    /// definitions, which fit the registers better than re-derived ones (research log R23).
+    pub fn insert_node(&mut self, value: Value, definition: Definition) {
+        debug_assert!(self.available.contains(&definition.left));
+        debug_assert!(self.available.contains(&definition.right));
+        if self.available.insert(value) {
+            self.list.push(value);
+            self.nodes.push((value, definition));
+        }
+    }
+
+    /// Whether `value` is available.
+    pub fn has(&self, value: Value) -> bool {
+        self.available.contains(&value)
+    }
+
     /// Derive as many of `values` as possible from what is available.
     pub fn derive_all(&mut self, values: &[Value]) {
         let mut pending: Vec<Value> = values

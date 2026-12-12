@@ -160,6 +160,9 @@ pub struct Settings {
     pub core_temperature: (f64, f64),
     /// Instructions charged per register over the limit in the core search's objective.
     pub core_register_penalty: f64,
+    /// Local core moves: keep every node not derived from a removed core value (with its own
+    /// definition) and rebuild only what it loses, instead of every private chain.
+    pub core_local: bool,
 }
 
 impl Default for Settings {
@@ -246,6 +249,7 @@ impl Default for Settings {
             core_min_reach: 2,
             core_temperature: (1.0, 0.1),
             core_register_penalty: 1.0,
+            core_local: true,
         }
     }
 }
@@ -2186,11 +2190,34 @@ fn target_reach(problem: &Problem, nodes: &[(Value, Definition)]) -> FxHashMap<V
     reach
 }
 
-/// Rebuild every target from `core` (and the starting values) with the repair; dead values pruned.
+/// The program's own nodes: each computed value with the instruction that first computes it, dead
+/// values pruned.
+fn program_nodes(task: &Task, problem: &Problem) -> Option<Vec<(Value, Definition)>> {
+    let program = task.program.as_ref()?;
+    let mut registers: Vec<Option<Value>> = vec![None; task.registers];
+    for (index, &value) in task.starting_values.iter().enumerate() {
+        registers[index] = Some(value);
+    }
+    let mut seen: FxHashSet<Value> = problem.starting_values.iter().copied().collect();
+    let mut nodes = Vec::with_capacity(program.len());
+    for (symbol, left, right, destination) in program {
+        let operator = Operator::from_symbol(symbol)?;
+        let (a, b) = ((*registers.get(*left)?)?, (*registers.get(*right)?)?);
+        let value = apply(operator, a, b, task.value_limit)?;
+        registers[*destination] = Some(value);
+        if seen.insert(value) {
+            nodes.push((value, Definition::new(operator, a, b)));
+        }
+    }
+    Some(prune_dead(problem, &nodes))
+}
+
+/// Rebuild every target from the `core` nodes (kept with their own definitions where their
+/// operands survive, re-derived otherwise) and the starting values; dead values pruned.
 fn rebuild_from_core(
     problem: &Problem,
     settings: &Settings,
-    core: &[Value],
+    core: &[(Value, Definition)],
     random: &mut Random,
 ) -> Vec<(Value, Definition)> {
     let mut targets = problem.targets.clone();
@@ -2198,7 +2225,15 @@ fn rebuild_from_core(
         targets.swap(index, random.below(index + 1));
     }
     let mut pool = ClosurePool::new(&problem.starting_values, problem.value_limit);
-    pool.derive_all(core);
+    let mut orphans: Vec<Value> = Vec::new();
+    for &(value, definition) in core {
+        if pool.has(definition.left) && pool.has(definition.right) {
+            pool.insert_node(value, definition);
+        } else {
+            orphans.push(value);
+        }
+    }
+    pool.derive_all(&orphans);
     pool.build_table();
     let mut repairer = Repairer::new(&mut pool, &settings.repair, random);
     for &target in &targets {
@@ -2207,13 +2242,17 @@ fn rebuild_from_core(
     prune_dead(problem, &pool.nodes)
 }
 
-/// Values of `nodes` that at least `min_reach` targets read, in derivation order.
-fn shared_core(problem: &Problem, nodes: &[(Value, Definition)], min_reach: usize) -> Vec<Value> {
+/// Nodes that at least `min_reach` targets read, in derivation order.
+fn shared_core(
+    problem: &Problem,
+    nodes: &[(Value, Definition)],
+    min_reach: usize,
+) -> Vec<(Value, Definition)> {
     let reach = target_reach(problem, nodes);
     nodes
         .iter()
-        .map(|&(value, _)| value)
-        .filter(|value| reach.get(value).is_some_and(|&count| count >= min_reach))
+        .copied()
+        .filter(|(value, _)| reach.get(value).is_some_and(|&count| count >= min_reach))
         .collect()
 }
 
@@ -2227,22 +2266,42 @@ fn core_search(
     problem: &Problem,
     settings: &Settings,
     seed_nodes: &[(Value, Definition)],
+    reference_order: Option<&[Value]>,
     seconds: f64,
     random: &mut Random,
     best_length: &mut usize,
     best_program: &mut Option<Vec<Instruction>>,
-) -> (Vec<(Value, Definition)>, u64) {
+) -> (Vec<Value>, u64) {
     let started = Instant::now();
-    let mut current = seed_nodes.to_vec();
+    // The program's own definitions fit the registers far better than re-derived ones.
+    let mut current = program_nodes(task, problem)
+        .filter(|nodes| nodes.len() <= seed_nodes.len())
+        .unwrap_or_else(|| seed_nodes.to_vec());
+    let mut positions: FxHashMap<Value, f64> = FxHashMap::default();
+    match reference_order {
+        Some(values) => {
+            for (step, &value) in values.iter().enumerate() {
+                positions.entry(value).or_insert(step as f64);
+            }
+        }
+        None => {
+            for (step, &(value, _)) in current.iter().enumerate() {
+                positions.insert(value, step as f64);
+            }
+        }
+    }
+    let anneal = settings.walk_register_anneal;
     let mut core = shared_core(problem, &current, settings.core_min_reach);
     let start_rebuilt = rebuild_from_core(problem, settings, &core, random).len();
-    let objective_settings = Settings {
-        register_penalty: settings.core_register_penalty,
-        ..settings.clone()
+    let objective = |length: usize, peak: usize| {
+        length as f64
+            + settings.core_register_penalty * peak.saturating_sub(problem.registers) as f64
     };
-    let (_, mut current_objective) = evaluate(problem, &objective_settings, &current, random);
-    // The set with the lowest objective: the walk's start.
-    let mut shortest = current.clone();
+    let (seed_peak, seed_order, _) =
+        fit_guided(task, problem, &current, &positions, anneal, random);
+    let mut current_objective = objective(current.len(), seed_peak);
+    // The set with the lowest objective, in its fitted order: the walk's start.
+    let mut shortest: Vec<Value> = seed_order.iter().map(|&index| current[index].0).collect();
     let mut shortest_objective = current_objective;
     let mut peaks_over = 0u64;
     let mut moves = 0u64;
@@ -2263,17 +2322,26 @@ fn core_search(
         moves += 1;
         let temperature =
             temperature_start * (temperature_end / temperature_start).powf(elapsed / seconds);
-        let mut candidate = core.clone();
-        let kind = random.unit();
-        if kind < 0.7 && !candidate.is_empty() {
-            candidate.remove(random.below(candidate.len()));
+        let mut candidate = if settings.core_local {
+            current.clone()
+        } else {
+            core.clone()
+        };
+        let kind = if settings.core_local {
+            0.4 + 0.3 * random.unit()
+        } else {
+            random.unit()
+        };
+        if kind < 0.7 && !core.is_empty() {
+            let removed = core[random.below(core.len())].0;
+            candidate.retain(|&(value, _)| value != removed);
         }
         if kind >= 0.4 {
             let operands: Vec<Value> = problem
                 .starting_values
                 .iter()
-                .chain(candidate.iter())
                 .copied()
+                .chain(candidate.iter().map(|&(value, _)| value))
                 .collect();
             for _ in 0..16 {
                 let a = operands[random.below(operands.len())];
@@ -2282,7 +2350,7 @@ fn core_search(
                 let operator = operators[random.below(operators.len())];
                 if let Some(value) = apply(operator, larger, smaller, problem.value_limit) {
                     if value > 1 && !operands.contains(&value) {
-                        candidate.push(value);
+                        candidate.push((value, Definition::new(operator, larger, smaller)));
                         break;
                     }
                 }
@@ -2293,27 +2361,30 @@ fn core_search(
         if rebuilt.len() as f64 > threshold {
             continue;
         }
-        let (peak, objective) = evaluate(problem, &objective_settings, &rebuilt, random);
-        if objective > threshold {
+        let (peak, order, program) =
+            fit_guided(task, problem, &rebuilt, &positions, anneal, random);
+        let candidate_objective = objective(rebuilt.len(), peak);
+        if candidate_objective > threshold {
             continue;
         }
         if peak > problem.registers {
             peaks_over += 1;
         }
         accepted += 1;
-        current_objective = objective;
-        if objective < shortest_objective {
-            shortest = rebuilt.clone();
-            shortest_objective = objective;
+        current_objective = candidate_objective;
+        positions = order
+            .iter()
+            .enumerate()
+            .map(|(step, &index)| (rebuilt[index].0, step as f64))
+            .collect();
+        if candidate_objective < shortest_objective {
+            shortest = order.iter().map(|&index| rebuilt[index].0).collect();
+            shortest_objective = candidate_objective;
         }
-        if rebuilt.len() < *best_length {
-            if let Some(program) =
-                emit(task, problem, &rebuilt, random).filter(|program| program.len() < *best_length)
-            {
-                gains += *best_length - program.len();
-                *best_length = program.len();
-                *best_program = Some(program);
-            }
+        if let Some(program) = program.filter(|program| program.len() < *best_length) {
+            gains += *best_length - program.len();
+            *best_length = program.len();
+            *best_program = Some(program);
         }
         core = shared_core(problem, &rebuilt, settings.core_min_reach);
         current = rebuilt;
@@ -2330,6 +2401,121 @@ fn core_search(
         );
     }
     (shortest, moves)
+}
+
+/// R35 diagnostic: peak registers of a fitting input program's own order against orders the
+/// scheduler finds from scratch (quick and thorough effort).
+pub fn schedule_report(task: &Task, seed: u64) -> Option<(usize, usize, usize, usize)> {
+    let problem = Problem::new(task);
+    let mut random = Random::new(seed ^ fxhash_str(&task.id));
+    let values = replay(task, task.program.as_ref()?).ok()?;
+    let settings = Settings::default();
+    let nodes = construct_from(&problem, &settings, &values, &mut random);
+    let positions: FxHashMap<Value, usize> = values
+        .iter()
+        .enumerate()
+        .map(|(step, &value)| (value, step))
+        .collect();
+    let mut own: Vec<usize> = (0..nodes.len()).collect();
+    own.sort_by_key(|&index| {
+        positions
+            .get(&nodes[index].0)
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+    let graph = Graph::new(&nodes, &problem.starting_values);
+    let own_peak = graph.peak(&own);
+    let (_, quick) = graph.best_order(&mut random, 3, 1_000, problem.registers);
+    let (_, thorough) = graph.best_order(&mut random, 200, 50_000, problem.registers);
+    Some((nodes.len(), own_peak, quick, thorough))
+}
+
+/// An order of `nodes` that keeps values with a known position in that order and puts every other
+/// value just before its first reader, so a target's private chain is computed right before it and
+/// lives briefly. A topological sort by those keys.
+fn guided_order(nodes: &[(Value, Definition)], positions: &FxHashMap<Value, f64>) -> Vec<usize> {
+    let index_of: FxHashMap<Value, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, &(value, _))| (value, index))
+        .collect();
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut waiting = vec![0usize; nodes.len()];
+    for (index, &(_, definition)) in nodes.iter().enumerate() {
+        let mut operands = vec![definition.left];
+        if definition.right != definition.left {
+            operands.push(definition.right);
+        }
+        for operand in operands {
+            if let Some(&operand_index) = index_of.get(&operand) {
+                readers[operand_index].push(index);
+                waiting[index] += 1;
+            }
+        }
+    }
+    // Nodes come in dependency order, so readers are keyed before the values they read.
+    let mut key = vec![0.0f64; nodes.len()];
+    for index in (0..nodes.len()).rev() {
+        key[index] = match positions.get(&nodes[index].0) {
+            Some(&position) => position,
+            None => {
+                readers[index]
+                    .iter()
+                    .map(|&reader| key[reader])
+                    .fold(f64::INFINITY, f64::min)
+                    .min(1e9)
+                    - 1e-3
+            }
+        };
+    }
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>> = (0..nodes.len())
+        .filter(|&index| waiting[index] == 0)
+        .map(|index| std::cmp::Reverse((ordered_key(key[index]), index)))
+        .collect();
+    let mut order = Vec::with_capacity(nodes.len());
+    while let Some(std::cmp::Reverse((_, index))) = ready.pop() {
+        order.push(index);
+        for &reader in &readers[index] {
+            waiting[reader] -= 1;
+            if waiting[reader] == 0 {
+                ready.push(std::cmp::Reverse((ordered_key(key[reader]), reader)));
+            }
+        }
+    }
+    order
+}
+
+/// A float as a u64 that sorts the same way (for heap keys).
+fn ordered_key(value: f64) -> u64 {
+    let bits = value.to_bits();
+    if bits >> 63 == 1 {
+        !bits
+    } else {
+        bits | (1 << 63)
+    }
+}
+
+/// Fit `nodes` into the registers starting from [`guided_order`], annealing the order only when it
+/// is over. Returns the peak, the order (node indices) and the program when it fits.
+fn fit_guided(
+    task: &Task,
+    problem: &Problem,
+    nodes: &[(Value, Definition)],
+    positions: &FxHashMap<Value, f64>,
+    anneal: usize,
+    random: &mut Random,
+) -> (usize, Vec<usize>, Option<Vec<Instruction>>) {
+    let graph = Graph::new(nodes, &problem.starting_values);
+    let mut order = guided_order(nodes, positions);
+    let mut peak = graph.peak(&order);
+    if peak > problem.registers {
+        (order, peak) = graph.anneal_order(order, anneal, problem.registers, random);
+    }
+    let program = (peak <= problem.registers)
+        .then(|| graph.emit(&order, problem.registers))
+        .flatten()
+        .filter(|program| replay(task, program).is_ok());
+    (peak, order, program)
 }
 
 /// Result of [`core_rebuild`].
@@ -2352,28 +2538,11 @@ pub fn core_rebuild(
 ) -> Option<CoreReport> {
     let problem = Problem::new(task);
     let mut random = Random::new(seed ^ fxhash_str(&task.id));
-    let values = replay(task, task.program.as_ref()?).ok()?;
-    let nodes = construct_from(&problem, settings, &values, &mut random);
-    let reach = target_reach(&problem, &nodes);
-    let core: Vec<Value> = nodes
-        .iter()
-        .map(|&(value, _)| value)
-        .filter(|value| reach.get(value).is_some_and(|&count| count >= min_reach))
-        .collect();
+    let nodes = program_nodes(task, &problem)?;
+    let core = shared_core(&problem, &nodes, min_reach);
     let mut best: Option<Vec<(Value, Definition)>> = None;
-    let mut targets = problem.targets.clone();
     for _ in 0..orders.max(1) {
-        for index in (1..targets.len()).rev() {
-            targets.swap(index, random.below(index + 1));
-        }
-        let mut pool = ClosurePool::new(&problem.starting_values, problem.value_limit);
-        pool.derive_all(&core);
-        pool.build_table();
-        let mut repairer = Repairer::new(&mut pool, &settings.repair, &mut random);
-        for &target in &targets {
-            repairer.build(target);
-        }
-        let rebuilt = prune_dead(&problem, &pool.nodes);
+        let rebuilt = rebuild_from_core(&problem, settings, &core, &mut random);
         if best
             .as_ref()
             .is_none_or(|nodes| rebuilt.len() < nodes.len())
@@ -2503,6 +2672,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             _ => (seed_nodes.clone(), None),
         };
         let mut walk_seconds = seconds * settings.triple_walk_share * (1.0 - settings.window_share);
+        let core_order: Vec<Value>;
         let (walk_seed, reference_order) = if settings.core_share > 0.0 {
             let core_seconds = walk_seconds * settings.core_share;
             walk_seconds -= core_seconds;
@@ -2511,6 +2681,7 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
                 &problem,
                 settings,
                 &walk_seed,
+                reference_order,
                 core_seconds,
                 &mut random,
                 &mut best_length,
@@ -2520,7 +2691,17 @@ pub fn improve(task: &Task, settings: &Settings, seconds: f64, seed: u64) -> Out
             // The walk polishes the core search's shortest set, even one that does not fit the
             // registers yet: it only keeps programs that fit.
             if shortest.len() < walk_seed.len() {
-                (shortest, None)
+                core_order = shortest;
+                let mut set = load_triples(&problem, &core_order);
+                let positions: FxHashMap<Value, f64> = core_order
+                    .iter()
+                    .enumerate()
+                    .map(|(step, &value)| (value, step as f64))
+                    .collect();
+                match guided_nodes(&mut set, &positions) {
+                    Some(nodes) => (nodes, Some(core_order.as_slice())),
+                    None => (walk_seed, reference_order),
+                }
             } else {
                 (walk_seed, reference_order)
             }
