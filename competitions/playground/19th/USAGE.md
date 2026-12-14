@@ -100,6 +100,20 @@ uv run python nineteenth_workflow.py --dataset fraud predict --size 5000 --mode 
 
 `--mode` defaults to `standard` and `--variant` to `fast`.
 
+Since 2026-12-14 19th serves models only as `.tfpb` files (`models.zip` from `get_model`, or
+`request_download` with `format` `tfpb` and several `model_ids` at once). Those run through 19th's
+Python SDK instead of a bundled `predict.py`. Get the wheel with `get_runtimes` (Python / macOS
+ARM64), check its SHA-256, save it under `sdk/wheels/` (gitignored), then:
+
+```bash
+uv run --with sdk/wheels/tfp_sdk-0.17.0-py3-none-macosx_11_0_arm64.whl python predict_tfpb.py \
+  --dataset fraud --size 200000 --mode ultra --release 0.12 \
+  --archive models.zip --expected-sha256 <sha256 from get_model or get_download>
+```
+
+It writes one prediction file per model in the archive (Fast, Turbo, Warpspeed), named as below,
+so scoring is unchanged.
+
 For a Kaggle submission from a model, `predict-test` takes the same arguments and writes
 `benchmark/<dataset>/submissions/submission_19th_<size>_<mode>_<variant>.csv` from the competition's
 `test.csv`. Submitting it to Kaggle is a separate, manual step.

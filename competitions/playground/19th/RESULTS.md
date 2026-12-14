@@ -95,13 +95,25 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
 
 ## Summary
 
-- **Accuracy barely moved.** Across the 17 old/new Fast pairs scored so far (8 Warpspeed pairs agree), holdout AUC changed by -0.0019
-  to +0.0023. The largest error reduction (1 - AUC) is 2.4%, far below the advertised 7-16%.
-- **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-20,000 rows).
+- **Accuracy barely moved.** Across all 28 old/new Fast pairs, holdout AUC changed by -0.0019 to
+  +0.0023. The largest error reduction (1 - AUC) is 3.3%, far below the advertised 7-16%.
+- **One real gain: standard on the full fraud data**, 0.9430 -> 0.9448 (+0.0019, error -3.3%,
+  outside noise). It is the only size where 19th's fraud plateau near 0.943 moved, and it halves
+  the gap to tuned XGBoost (-0.0041 -> -0.0022, still clearly behind; also behind FLAML 0.9469 and
+  AutoGluon 0.9461). At 200,000 rows standard is slightly lower (-0.0006, within noise), which
+  leaves 0.12 standard clearly behind tuned XGBoost there (-0.0013).
+- **Ultra got worse at scale**: -0.0003 at 100,000 rows and -0.0009 at 200,000, both outside noise.
+  On the large imbalanced samples, where 19th said the gains would be largest, no mode improved
+  except standard on the full data.
+- **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-200,000 rows). 19th says high
+  had a bug, fixed on 2026-12-14, and has retired it; instant, standard and ultra remain.
 - **Instant got worse at 1,000 rows** (-0.0019, outside noise) and better at 5,000 (+0.0015).
 - **Standard is slightly better** (+0.0005 to +0.0009 on fraud, +0.0000 to +0.0006 on heart).
-- **Nothing changes the comparison with classical models.** 19th's leads were +0.002 to +0.010
-  AUC where it led; these shifts are too small to move any size from "ahead", "tie" or "behind".
+- **The comparison with classical models barely changes.** With 0.12 standard, 19th still leads
+  at fraud 5,000-20,000 and heart 100-2,000 rows, still ties tuned XGBoost at fraud 100,000 and
+  heart 5,000-20,000, and is still clearly behind on the full fraud data (by 0.0022 instead of
+  0.0041). The one move is fraud 200,000, from a tie (-0.0007) to clearly behind (-0.0013, 95%
+  -0.0021 to -0.0005). Source: `comparison_vs_classical.csv`, service `19th_standard_v0.12`.
 - **Training is deterministic.** Three repeat runs (fraud 5,000 instant and standard, heart 250
   standard) produced byte-identical model files, so the differences above are the release, not
   run-to-run noise. The bootstrap intervals therefore cover all the uncertainty there is for a
@@ -111,10 +123,17 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
   Measured locally with the bundled `predict.py`, standard Fast is 2.4x slower than in November,
   instant 2x and Warpspeed 1.3x; high is unchanged. The "Turbo matches Fast at 2x speed" and
   "Warpspeed 15-35x faster" claims hold relative to the new, heavier Fast model, not to November's.
+  19th points out that the deployable `.tfpb` file is smaller than the npz: standard Fast is
+  6.9 MB as `.tfpb` (26.6 MB npz), Turbo about 3.5 MB and Warpspeed about 0.2 MB. Since
+  2026-12-14 downloads are `.tfpb` only.
 - **Training got faster at scale.** Ultra at 200,000 rows took 8 minutes (32 in November); standard
   on 599,960 rows took 2 minutes (5).
 - **New generic warning on every run**, including instant and standard: "Additional training
   limitation recorded; review the data and model suitability before relying on predictions."
+  19th says this was a display bug (internal build notes shown as a warning), fixed 2026-12-14.
+- **Turbo did not share the full-data gain.** On 599,960 rows standard Turbo stays at 0.9429
+  while Fast (0.9448) and Warpspeed (0.9447) improved, so there Turbo is 0.0019 below Fast. On
+  200,000 rows (high and standard) Warpspeed scores 0.0011 above Fast.
 
 ## Old vs new, same training rows (Fast model)
 
@@ -123,31 +142,44 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
 | fraud | instant | 1,000 | 0.8977 | 0.8958 | -0.0019 | -0.0027 to -0.0012 | -1.9% |
 | fraud | instant | 5,000 | 0.9345 | 0.9360 | +0.0015 | +0.0007 to +0.0022 | +2.2% |
 | fraud | instant | 20,000 | 0.9404 | 0.9408 | +0.0004 | -0.0000 to +0.0009 | +0.7% |
+| fraud | instant | 100,000 | 0.9425 | 0.9435 | +0.0010 | +0.0001 to +0.0018 | +1.8% |
 | fraud | instant | 200,000 | 0.9426 | 0.9421 | -0.0005 | -0.0009 to +0.0001 | -0.8% |
 | fraud | standard | 1,000 | 0.8958 | 0.8967 | +0.0009 | +0.0005 to +0.0014 | +0.9% |
 | fraud | standard | 5,000 | 0.9358 | 0.9363 | +0.0005 | +0.0002 to +0.0008 | +0.8% |
+| fraud | standard | 20,000 | 0.9408 | 0.9408 | +0.0000 | -0.0004 to +0.0005 | +0.0% |
+| fraud | standard | 100,000 | 0.9429 | 0.9435 | +0.0006 | +0.0001 to +0.0012 | +1.1% |
+| fraud | standard | 200,000 | 0.9432 | 0.9427 | -0.0006 | -0.0013 to +0.0002 | -1.0% |
+| fraud | standard | 599,960 | 0.9430 | 0.9448 | +0.0019 | +0.0011 to +0.0026 | +3.3% |
 | fraud | high | 1,000 | 0.8958 | 0.8958 | -0.0000 | -0.0001 to -0.0000 | -0.0% |
 | fraud | high | 5,000 | 0.9361 | 0.9361 | -0.0000 | -0.0000 to +0.0000 | -0.0% |
 | fraud | high | 20,000 | 0.9409 | 0.9409 | -0.0000 | -0.0000 to -0.0000 | -0.0% |
 | fraud | high | 100,000 | 0.9432 | 0.9432 | -0.0000 | -0.0000 to -0.0000 | -0.0% |
+| fraud | high | 200,000 | 0.9434 | 0.9434 | -0.0001 | -0.0005 to +0.0004 | -0.1% |
 | fraud | ultra | 1,000 | 0.8943 | 0.8965 | +0.0023 | +0.0018 to +0.0027 | +2.1% |
+| fraud | ultra | 5,000 | 0.9362 | 0.9362 | +0.0001 | -0.0002 to +0.0003 | +0.1% |
+| fraud | ultra | 20,000 | 0.9409 | 0.9408 | -0.0001 | -0.0003 to +0.0002 | -0.1% |
+| fraud | ultra | 100,000 | 0.9435 | 0.9432 | -0.0003 | -0.0005 to -0.0001 | -0.5% |
+| fraud | ultra | 200,000 | 0.9438 | 0.9429 | -0.0009 | -0.0013 to -0.0005 | -1.6% |
 | heart | standard | 100 | 0.9597 | 0.9602 | +0.0005 | -0.0002 to +0.0013 | +1.3% |
 | heart | standard | 250 | 0.9628 | 0.9634 | +0.0006 | -0.0003 to +0.0015 | +1.6% |
 | heart | standard | 500 | 0.9644 | 0.9645 | +0.0001 | -0.0004 to +0.0006 | +0.3% |
 | heart | standard | 700 | 0.9639 | 0.9642 | +0.0003 | -0.0003 to +0.0008 | +0.8% |
 | heart | standard | 2,000 | 0.9650 | 0.9656 | +0.0006 | -0.0000 to +0.0012 | +1.7% |
 | heart | standard | 5,000 | 0.9664 | 0.9664 | +0.0000 | -0.0008 to +0.0009 | +0.1% |
+| heart | standard | 20,000 | 0.9666 | 0.9672 | +0.0007 | -0.0002 to +0.0015 | +2.0% |
 
-Warpspeed pairs (instant, standard and high at 1,000-20,000 rows) move the same way, within 0.0005
-of the Fast gains. Error reduction is the relative drop in 1 - AUC; 19th does not say which error
+Warpspeed pairs move the same way, within 0.0005 of the Fast gains, except at 200,000 rows
+(high: Warpspeed +0.0014 where Fast is unchanged; standard: +0.0007 vs -0.0006). Error reduction is the relative drop in 1 - AUC; 19th does not say which error
 measure its percentages use.
 
-**Not scored:** all training finished, but 19th never made these bundles downloadable; they
-stayed in "preparing" for 15+ hours (checked 2026-12-11): fraud 100,000 (instant, standard, ultra),
-200,000 (standard, high, ultra), 599,960 standard, 5,000 and 20,000 ultra, 20,000 standard, heart
-20,000. The two large-data runs that did come through (200,000 instant, 100,000 high) show no gain,
-which is where the "imbalanced data" claim should have shown most. Run IDs are in
-`benchmark/release_0.12_runs.tsv`.
+**Late downloads (scored 2026-12-14):** 11 runs (fraud 100,000 instant, standard and ultra;
+200,000 standard, high and ultra; 599,960 standard; 5,000 and 20,000 ultra; 20,000 standard;
+heart 20,000) finished training on 2026-12-10, but their downloads stayed in "preparing". 19th
+says these runs used 0.12 export features that only the new `.tfpb` format supports, and they were
+stuck trying to build the legacy zip. They became available as `.tfpb` on 2026-12-14 and are
+scored with 19th's Python SDK (`tfp_sdk` 0.17.0) through `predict_tfpb.py`. On a model that
+both paths can run (fraud 1,000 standard), SDK and npz predictions agree to within 1.2e-7. Run
+IDs are in `benchmark/release_0.12_runs.tsv`.
 
 ## Model size and speed (Fast, fraud 5,000 rows)
 

@@ -14,3 +14,5 @@ benchmark/*/cache/
 !benchmark/*/results/*.json
 # AutoGluon model folders (deleted after each run; left behind only if a run is interrupted).
 benchmark/*/automl_models/
+# 19th SDK wheels (from get_runtimes; see USAGE.md).
+sdk/
