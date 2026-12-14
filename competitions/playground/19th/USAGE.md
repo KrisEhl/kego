@@ -82,19 +82,20 @@ For each size:
    uv run python nineteenth_workflow.py --dataset fraud upload --size 5000 --url '<upload.url from prep_run>'
    ```
 3. `prep_run` `action: "finalize"` with the `prep_id`.
-4. `submit_run` with the `prep_id`, a run name like `Card fraud 5000 rows high`, a
-   `training_mode` (`instant`, `standard`, `high` or `ultra`) and an idempotency key like
-   `fraud-benchmark-run-5000-high-v1`. One preparation can be trained in every mode.
+4. `submit_run` with the `prep_id`, a run name like `Card fraud 5000 rows ultra`, a
+   `training_mode` (`instant`, `standard` or `ultra`; `high` was retired on 2026-12-14) and an
+   idempotency key like `fraud-benchmark-run-5000-ultra-v1`. One preparation can be trained in
+   every mode.
 5. `get_results` with the `run_id` until `state` is `succeeded`. Standard runs take 6-10
-   seconds up to 20,000 rows, about 1 minute at 100,000 and about 5 minutes at 600,000. High
-   takes about 2x standard; ultra about 10x at small sizes and over 30 minutes at 200,000.
+   seconds up to 20,000 rows, about 1 minute at 100,000 and about 5 minutes at 600,000. Ultra
+   takes about 10x standard at small sizes; at 200,000 rows 8 minutes on 0.12 (32 in November).
 
 ### 4. Download, verify and predict
 
 Download a model's bundle from the `get_results` link (Fast, Turbo or Warpspeed), then:
 
 ```bash
-uv run python nineteenth_workflow.py --dataset fraud predict --size 5000 --mode high --variant fast \
+uv run python nineteenth_workflow.py --dataset fraud predict --size 5000 --mode ultra --variant fast \
   --bundle model_bundle.zip --expected-sha256 <models[fast].download.sha256 from get_results>
 ```
 
@@ -125,8 +126,8 @@ ships a new runtime, read the bundle's `predict.py` and `runtime/` before adding
 ### 5. Score
 
 ```bash
-uv run python benchmark_services.py --dataset fraud score --mode high --size 5000
-uv run python benchmark_services.py --dataset fraud compare --mode high   # paired bootstrap, every size
+uv run python benchmark_services.py --dataset fraud score --mode ultra --size 5000
+uv run python benchmark_services.py --dataset fraud compare --mode ultra  # paired bootstrap, every size
 uv run python benchmark_services.py --dataset fraud summary
 uv run python build_dashboard.py --dataset fraud
 ```

@@ -106,7 +106,10 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
   On the large imbalanced samples, where 19th said the gains would be largest, no mode improved
   except standard on the full data.
 - **High mode is essentially unchanged** (AUC within 0.0001 at 1,000-200,000 rows). 19th says high
-  had a bug, fixed on 2026-12-14, and has retired it; instant, standard and ultra remain.
+  had a bug, fixed on 2026-12-14, and has retired it from the API. As of 2026-12-14
+  `get_capabilities` offers only instant, standard and ultra, and describes ultra as the
+  highest-accuracy mode. All high results in this file are from runs before the fix and can no
+  longer be reproduced or re-run; treat high as historical only.
 - **Instant got worse at 1,000 rows** (-0.0019, outside noise) and better at 5,000 (+0.0015).
 - **Standard is slightly better** (+0.0005 to +0.0009 on fraud, +0.0000 to +0.0006 on heart).
 - **The comparison with classical models barely changes.** With 0.12 standard, 19th still leads
@@ -124,8 +127,9 @@ Source: `benchmark/<dataset>/results/release_comparison.csv`.
   instant 2x and Warpspeed 1.3x; high is unchanged. The "Turbo matches Fast at 2x speed" and
   "Warpspeed 15-35x faster" claims hold relative to the new, heavier Fast model, not to November's.
   19th points out that the deployable `.tfpb` file is smaller than the npz: standard Fast is
-  6.9 MB as `.tfpb` (26.6 MB npz), Turbo about 3.5 MB and Warpspeed about 0.2 MB. Since
-  2026-12-14 downloads are `.tfpb` only.
+  6.9 MB as `.tfpb` (26.6 MB npz), Turbo about 3.5 MB and Warpspeed about 0.2 MB. 19th says
+  downloads are `.tfpb` only since 2026-12-14, although `get_capabilities` still lists `npz`
+  as a delivery format.
 - **Training got faster at scale.** Ultra at 200,000 rows took 8 minutes (32 in November); standard
   on 599,960 rows took 2 minutes (5).
 - **New generic warning on every run**, including instant and standard: "Additional training
@@ -265,6 +269,8 @@ frauds, so the search is close to random and the score is poor. Sources: `benchm
 
 ## Which 19th level to use
 
+- **High is no longer offered** (retired by 19th on 2026-12-14); its numbers below are kept for
+  the record. The choice today is instant, standard or ultra.
 - **The level barely matters.** Instant, standard, high and ultra land within about 0.002 AUC of
   each other at every size, and none changes how 19th ranks against the classical models (except
   instant falling clearly behind tuned XGBoost at 200,000 rows).
@@ -420,7 +426,7 @@ early-stops on the test set, which inflates all of its scores. The example numbe
 
 | Item | Value |
 |---|---|
-| Training mode | `standard` (default; `instant`, `high` and `ultra` also offered) |
+| Training mode | `standard` (default; `instant`, `high` and `ultra` also offered at the time; `high` retired 2026-12-14) |
 | Model scored | Fast (Turbo and Warpspeed also returned; 19th reports them within -0.03 to +0.01 quality points) |
 | Prediction | Local, from the downloaded `npz` bundle (oracle_numpy runtime, numpy only) |
 | Run time | 6-10 seconds per run, including validation |
