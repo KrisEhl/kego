@@ -1,0 +1,12 @@
+[project]
+name = "constellaration-bench"
+version = "0.1.0"
+description = "Proxima Fusion ConStellaration stellarator benchmarks (Hugging Face leaderboard)"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    # Frozen leaderboard version: scores from >=0.3.0 are not comparable.
+    "constellaration==0.2.6",
+    "pyarrow",
+    "huggingface_hub",
+]
